@@ -39,7 +39,7 @@ export const ColumnVisibilityDropdown: React.FC<ColumnVisibilityDropdownProps> =
   const hiddenSet = useMemo(() => new Set(hiddenColumns), [hiddenColumns]);
   const totalHidden = hiddenColumns.length;
 
-  const updatePosition = () => {
+  const updatePosition = React.useCallback(() => {
     if (!triggerRef.current) return;
     const rect = triggerRef.current.getBoundingClientRect();
     const dropdownWidth = 320; // 20rem
@@ -56,11 +56,15 @@ export const ColumnVisibilityDropdown: React.FC<ColumnVisibilityDropdownProps> =
       top = Math.max(8, rect.top - estimatedHeight - 4);
     }
 
-    setCoords({
-      top: Math.round(top),
-      left: Math.round(Math.max(8, left)),
-    });
-  };
+    const nextTop = Math.round(top);
+    const nextLeft = Math.round(Math.max(8, left));
+
+    setCoords((prev) =>
+      prev.top === nextTop && prev.left === nextLeft
+        ? prev
+        : { top: nextTop, left: nextLeft }
+    );
+  }, []);
 
   const handleToggleDropdown = () => {
     if (!isOpen) {
@@ -82,49 +86,76 @@ export const ColumnVisibilityDropdown: React.FC<ColumnVisibilityDropdownProps> =
     }
   }, [isOpen]);
 
-  // Click outside listener
+  // Reposition smoothly when trigger layout shifts (e.g., hidden count badge changes) without closing
+  useEffect(() => {
+    if (!isOpen) return;
+    const rafId = window.requestAnimationFrame(() => {
+      updatePosition();
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [isOpen, totalHidden, updatePosition]);
+
+  // Click outside & Escape key listener (never treats internal clicks/re-rendered nodes as outside)
   useEffect(() => {
     if (!isOpen) return;
 
     const handleClickOutside = (event: MouseEvent) => {
-      const target = event.target as Node | null;
-      if (!target) return;
-      if (triggerRef.current && triggerRef.current.contains(target)) return;
-      if (menuRef.current && menuRef.current.contains(target)) return;
+      const path = typeof event.composedPath === 'function' ? event.composedPath() : [];
+      if (triggerRef.current && path.includes(triggerRef.current)) return;
+      if (menuRef.current && path.includes(menuRef.current)) return;
+
+      const target = event.target;
+      if (target instanceof Node) {
+        if (triggerRef.current && triggerRef.current.contains(target)) return;
+        if (menuRef.current && menuRef.current.contains(target)) return;
+      }
+
       setIsOpen(false);
+    };
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setIsOpen(false);
+      }
     };
 
     document.addEventListener('mousedown', handleClickOutside);
+    document.addEventListener('keydown', handleKeyDown);
     return () => {
       document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleKeyDown);
     };
   }, [isOpen]);
 
-  // Scroll listener (capture: true) to close when page scrolls
+  // Reposition (do NOT close) on scroll/resize so table layout shifts never dismiss the menu
   useEffect(() => {
     if (!isOpen) return;
 
+    let rafId: number | null = null;
+    const scheduleReposition = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        updatePosition();
+      });
+    };
+
     const handleScroll = (event: Event) => {
-      const target = event.target as HTMLElement | null;
-      if (menuRef.current && target && menuRef.current.contains(target)) {
+      const target = event.target;
+      if (menuRef.current && target instanceof Node && menuRef.current.contains(target)) {
         return;
       }
-      setIsOpen(false);
+      scheduleReposition();
     };
 
     window.addEventListener('scroll', handleScroll, { capture: true, passive: true });
+    window.addEventListener('resize', scheduleReposition, { passive: true });
     return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
       window.removeEventListener('scroll', handleScroll, { capture: true });
+      window.removeEventListener('resize', scheduleReposition);
     };
-  }, [isOpen]);
-
-  // Resize listener
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleResize = () => setIsOpen(false);
-    window.addEventListener('resize', handleResize);
-    return () => window.removeEventListener('resize', handleResize);
-  }, [isOpen]);
+  }, [isOpen, updatePosition]);
 
   // Search filter
   const filterCol = (name: string) => {
@@ -238,7 +269,10 @@ export const ColumnVisibilityDropdown: React.FC<ColumnVisibilityDropdownProps> =
                 {search && (
                   <button
                     type="button"
-                    onClick={() => setSearch('')}
+                    onClick={() => {
+                      setSearch('');
+                      searchInputRef.current?.focus({ preventScroll: true });
+                    }}
                     className="absolute right-2 top-2 text-slate-400 hover:text-slate-700 cursor-pointer"
                   >
                     <X className="w-3 h-3" />

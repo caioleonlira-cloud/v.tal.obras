@@ -32,7 +32,7 @@ export const MultiSelectFilter: React.FC<MultiSelectFilterProps> = ({
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   // Position calculation based on trigger button bounding client rect
-  const updatePosition = () => {
+  const updatePosition = React.useCallback(() => {
     if (!triggerRef.current) return;
     const rect = triggerRef.current.getBoundingClientRect();
     const dropdownWidth = 256; // 16rem / w-64
@@ -48,11 +48,15 @@ export const MultiSelectFilter: React.FC<MultiSelectFilterProps> = ({
       top = Math.max(8, rect.top - estimatedHeight - 4);
     }
 
-    setCoords({
-      top: Math.round(top),
-      left: Math.round(Math.max(8, left)),
-    });
-  };
+    const nextTop = Math.round(top);
+    const nextLeft = Math.round(Math.max(8, left));
+
+    setCoords((prev) =>
+      prev.top === nextTop && prev.left === nextLeft
+        ? prev
+        : { top: nextTop, left: nextLeft }
+    );
+  }, [align]);
 
   const handleToggleDropdown = () => {
     if (!isOpen) {
@@ -75,58 +79,80 @@ export const MultiSelectFilter: React.FC<MultiSelectFilterProps> = ({
     }
   }, [isOpen]);
 
-  // Close dropdown on click outside
+  // Reposition smoothly if trigger layout shifts when selections change
+  useEffect(() => {
+    if (!isOpen) return;
+    const rafId = window.requestAnimationFrame(() => {
+      updatePosition();
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [isOpen, selected.length, updatePosition]);
+
+  // Close dropdown on click outside or Escape (never treats internal clicks/re-rendered nodes as outside)
   useEffect(() => {
     if (!isOpen) return;
 
     const handleClickOutside = (event: MouseEvent) => {
-      const target = event.target as Node | null;
-      if (!target) return;
-      if (triggerRef.current && triggerRef.current.contains(target)) {
-        return;
+      const path = typeof event.composedPath === 'function' ? event.composedPath() : [];
+      if (triggerRef.current && path.includes(triggerRef.current)) return;
+      if (menuRef.current && path.includes(menuRef.current)) return;
+
+      const target = event.target;
+      if (target instanceof Node) {
+        if (triggerRef.current && triggerRef.current.contains(target)) {
+          return;
+        }
+        if (menuRef.current && menuRef.current.contains(target)) {
+          return;
+        }
       }
-      if (menuRef.current && menuRef.current.contains(target)) {
-        return;
-      }
+
       setIsOpen(false);
+    };
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setIsOpen(false);
+      }
     };
 
     document.addEventListener('mousedown', handleClickOutside);
+    document.addEventListener('keydown', handleKeyDown);
     return () => {
       document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleKeyDown);
     };
   }, [isOpen]);
 
-  // Close dropdown when scrolling outside the dropdown's own option list (capture: true)
+  // Reposition (do NOT close) on scroll/resize so table row/layout shifts never dismiss the filter
   useEffect(() => {
     if (!isOpen) return;
 
+    let rafId: number | null = null;
+    const scheduleReposition = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        updatePosition();
+      });
+    };
+
     const handleScroll = (event: Event) => {
-      const target = event.target as HTMLElement | null;
-      // If the scroll happened inside the dropdown menu (e.g. scrolling options list), keep it open
-      if (menuRef.current && target && menuRef.current.contains(target)) {
+      const target = event.target;
+      if (menuRef.current && target instanceof Node && menuRef.current.contains(target)) {
         return;
       }
-      setIsOpen(false);
+      scheduleReposition();
     };
 
     window.addEventListener('scroll', handleScroll, { capture: true, passive: true });
+    window.addEventListener('resize', scheduleReposition, { passive: true });
     return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
       window.removeEventListener('scroll', handleScroll, { capture: true });
+      window.removeEventListener('resize', scheduleReposition);
     };
-  }, [isOpen]);
-
-  // Close dropdown on window resize
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleResize = () => {
-      setIsOpen(false);
-    };
-    window.addEventListener('resize', handleResize);
-    return () => {
-      window.removeEventListener('resize', handleResize);
-    };
-  }, [isOpen]);
+  }, [isOpen, updatePosition]);
 
   const orderedOptions = useMemo(() => {
     // Hide (EM BRANCO) if its count is 0 and it is not currently selected
@@ -294,7 +320,10 @@ export const MultiSelectFilter: React.FC<MultiSelectFilterProps> = ({
               {search && (
                 <button
                   type="button"
-                  onClick={() => setSearch('')}
+                  onClick={() => {
+                    setSearch('');
+                    searchInputRef.current?.focus({ preventScroll: true });
+                  }}
                   className="absolute right-2 top-2 text-slate-400 hover:text-slate-600 cursor-pointer"
                 >
                   <X className="w-3 h-3" />
