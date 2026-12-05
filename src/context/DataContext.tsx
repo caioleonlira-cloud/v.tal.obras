@@ -63,6 +63,8 @@ import {
   verificarColunasLeituraMatrizVivo,
   validarColunasSegmentadasVivo,
   detectCSVClient,
+  DATE_COLUMNS,
+  normalizeDateValue,
 } from '../utils/excel';
 
 export interface ImportPadraoDiff {
@@ -92,6 +94,8 @@ interface ImportMassivaResult {
   updatedRows: number;
   notFoundRows: { dc: string; rowData: any }[];
   updatedColumns: string[];
+  historyLoggedCount?: number;
+  historyWarning?: string | null;
 }
 
 export interface ExecutarImportacaoVivoResult {
@@ -240,13 +244,39 @@ export function normalizeRegistroData(data: any, docId: string): Registro {
   return norm as Registro;
 }
 
+function normalizeFieldValueForDiff(val: any, colName: string): string {
+  if (val === undefined || val === null) return '';
+  const str = String(val).trim();
+  if (!str) return '';
+  if (DATE_COLUMNS.has(colName)) {
+    try {
+      return normalizeDateValue(str, colName, false) || str;
+    } catch {
+      return str;
+    }
+  }
+  return str;
+}
+
+function formatFieldValueForLog(val: any): string {
+  if (val === undefined || val === null) return '';
+  return String(val).trim();
+}
+
+function generateUniqueHistoricoId(safeDc: string, timestamp: number, seq: number): string {
+  const rand = Math.random().toString(36).slice(2, 10).padEnd(8, '0');
+  return `hist_${safeDc}_${timestamp}_${seq}_${rand}`;
+}
+
 function deduplicateHistorico(list: HistoricoEdicaoItem[]): HistoricoEdicaoItem[] {
   if (!Array.isArray(list)) return [];
   const seen = new Set<string>();
   const result: HistoricoEdicaoItem[] = [];
   for (const item of list) {
     if (!item) continue;
-    const key = item.id || `hist_${item.dc}_${item.colunaEditada || item.coluna}_${item.timestamp}_${item.valorNovo}`;
+    const key =
+      item.id ||
+      `hist_${item.dc}_${item.colunaEditada || item.coluna}_${item.timestamp}_${item.valorAnterior}_${item.valorNovo}_${item.origem || 'manual'}`;
     if (!seen.has(key)) {
       seen.add(key);
       result.push(item);
@@ -271,8 +301,10 @@ function getLocalStoredHistorico(): HistoricoEdicaoItem[] {
 function saveLocalHistorico(list: HistoricoEdicaoItem[]) {
   try {
     if (typeof window !== 'undefined') {
-      const deduped = deduplicateHistorico(list);
-      localStorage.setItem(LOCAL_STORAGE_HISTORICO_KEY, JSON.stringify(deduped.slice(0, 1000)));
+      const deduped = deduplicateHistorico(list).sort(
+        (a, b) => (b.timestamp || 0) - (a.timestamp || 0)
+      );
+      localStorage.setItem(LOCAL_STORAGE_HISTORICO_KEY, JSON.stringify(deduped.slice(0, 2000)));
     }
   } catch (e) {
     console.warn('Erro ao salvar historico no cache local:', e);
@@ -423,6 +455,10 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [segmentacoes, setSegmentacoes] = useState<Record<SegmentacaoKey, string[]>>(DEFAULT_SEGMENTATIONS);
   const [lastImportInfo, setLastImportInfo] = useState<ImportMetadata | null>(null);
   const [historicoEdicoes, setHistoricoEdicoes] = useState<HistoricoEdicaoItem[]>([]);
+  const historicoEdicoesRef = React.useRef<HistoricoEdicaoItem[]>([]);
+  useEffect(() => {
+    historicoEdicoesRef.current = historicoEdicoes;
+  }, [historicoEdicoes]);
   const [loadingRegistros, setLoadingRegistros] = useState<boolean>(true);
   const [loadingSegmentacoes, setLoadingSegmentacoes] = useState<boolean>(true);
   const [isRealtimeConnected, setIsRealtimeConnected] = useState<boolean>(false);
@@ -730,28 +766,44 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, [user]);
 
-  // Fetch audit history on-demand for a single specific DC (Saves thousands of reads)
+  // Fetch full audit history on-demand for a single specific DC (no arbitrary 100-item cap)
   const fetchHistoricoForDC = useCallback(
     async (dc: string): Promise<HistoricoEdicaoItem[]> => {
       if (!dc) return [];
-      const targetDC = String(dc).trim();
-      const localCached = getLocalStoredHistorico().filter(
-        (item) => (item.dc || '').trim().toLowerCase() === targetDC.toLowerCase()
-      );
+      const rawTargetDC = String(dc).trim();
+      const cleanedTargetDC = cleanDC(rawTargetDC) || rawTargetDC;
+      const targetUpper = cleanedTargetDC.toUpperCase();
+
+      const combinedLocal = deduplicateHistorico([
+        ...historicoEdicoesRef.current,
+        ...getLocalStoredHistorico(),
+      ]);
+      const localCached = combinedLocal.filter((item) => {
+        const itemRaw = String(item.dc || '').trim();
+        const itemCleaned = cleanDC(itemRaw) || itemRaw;
+        return (
+          itemCleaned.toUpperCase() === targetUpper ||
+          itemRaw.toUpperCase() === rawTargetDC.toUpperCase()
+        );
+      });
 
       if (!isFirebaseConfigured) {
-        return localCached;
+        return localCached.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
       }
 
       try {
         const histCol = collection(db, 'historico_edicoes');
-        const q = query(histCol, where('dc', '==', targetDC), limit(100));
-        const snap = await getDocs(q);
+        const queryValues = Array.from(new Set([rawTargetDC, cleanedTargetDC].filter(Boolean)));
         const remoteItems: HistoricoEdicaoItem[] = [];
-        snap.forEach((d) => {
-          const docData = d.data() as any;
-          remoteItems.push({ id: d.id, ...docData } as HistoricoEdicaoItem);
-        });
+
+        for (const qVal of queryValues) {
+          const q = query(histCol, where('dc', '==', qVal));
+          const snap = await getDocs(q);
+          snap.forEach((d) => {
+            const docData = d.data() as any;
+            remoteItems.push({ id: d.id, ...docData } as HistoricoEdicaoItem);
+          });
+        }
 
         const merged = deduplicateHistorico([...remoteItems, ...localCached]);
         merged.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
@@ -759,14 +811,14 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       } catch (err: any) {
         checkQuotaError(err);
         console.warn('Consulta histórico sob demanda DC:', dc, err?.message);
-        return localCached;
+        return localCached.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
       }
     },
     []
   );
 
   // On-demand export for general audit report (only executes when requested by ADM)
-  const exportarAuditoriaGeral = useCallback(async (limite = 1000) => {
+  const exportarAuditoriaGeral = useCallback(async (limite = 5000) => {
     if (!checkIsAdmin()) {
       throw new Error('Acesso restrito: Apenas administradores possuem permissão para exportar o relatório de auditoria.');
     }
@@ -1052,69 +1104,83 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return () => unsubMeta();
   }, [user]);
 
-  // 4. Update single registro Bloco 2 with audit logging
+  // 4. Update single registro Bloco 2 with reliable audit logging
   const updateRegistroBloco2 = async (dc: string, bloco2: Partial<RegistroBloco2>) => {
     if (!dc) return;
-    const docId = getSafeDocId(dc);
-    const docRef = doc(db, 'registros', docId);
-    const updatePayload: Record<string, any> = sanitizeRecord({
-      ...bloco2,
-      _updatedAt: new Date().toISOString(),
-      _updatedBy: user?.email || '',
+    const rawDc = String(dc).trim();
+    const canonicalDc = cleanDC(rawDc) || rawDc;
+    const dcUpper = canonicalDc.toUpperCase();
+
+    // 1) Find existing record robustly (normalized DC match in local state)
+    let existingItem: Record<string, any> | undefined = registros.find((r) => {
+      const rClean = cleanDC(r.DC) || String(r.DC || '').trim();
+      return rClean.toUpperCase() === dcUpper || String(r.DC || '').trim().toUpperCase() === rawDc.toUpperCase();
     });
 
-    const existingItem = registros.find((r) => r.DC === dc);
-    const logItems: HistoricoEdicaoItem[] = [];
+    const docId = existingItem?._id || getSafeDocId(canonicalDc);
+    const docRef = doc(db, 'registros', docId);
 
-    if (existingItem) {
-      Object.keys(bloco2).forEach((k) => {
-        const colKey = k as keyof RegistroBloco2;
-        const oldVal = (existingItem as any)[colKey] || '';
-        const newVal = (bloco2 as any)[colKey] || '';
-        if (oldVal !== newVal) {
-          const uName = profile?.name || user?.displayName || user?.email || 'Usuário';
-          const uEmail = user?.email || '';
-          const logId = `hist_${getSafeDocId(dc)}_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
-          logItems.push({
-            id: logId,
-            dc,
-            userEmail: uEmail,
-            userName: uName,
-            usuario: uEmail ? `${uName} (${uEmail})` : uName,
-            usuarioNome: uName,
-            colunaEditada: colKey,
-            coluna: colKey,
-            valorAnterior: oldVal,
-            valorNovo: newVal,
-            dataHora: new Date().toLocaleString('pt-BR'),
-            timestamp: Date.now(),
-          });
-        }
-      });
-    }
-
-    // Atomic batch update: record update + all history audit logs in a single network round-trip commit
-    if (isFirebaseConfigured) {
+    // 2) Fallback: if not found in local state, read directly from Firestore so we never skip history logging
+    if (!existingItem && isFirebaseConfigured) {
       try {
-        const batch = writeBatch(db);
-        batch.set(docRef, updatePayload, { merge: true });
-
-        if (logItems.length > 0) {
-          for (const logItem of logItems) {
-            const histRef = doc(db, 'historico_edicoes', logItem.id!);
-            batch.set(histRef, logItem);
-          }
+        const remoteSnap = await getDoc(docRef);
+        if (remoteSnap.exists()) {
+          existingItem = { ...remoteSnap.data(), _id: remoteSnap.id };
         }
-
-        await commitBatchWithTimeout(batch, 15000, 'atualização de registro e histórico');
-      } catch (e: any) {
-        checkQuotaError(e);
-        console.warn('Erro ao salvar no Firestore via batch:', e?.message);
-        throw e;
+      } catch (fetchErr: any) {
+        console.warn('Não foi possível consultar estado anterior no Firestore antes de salvar:', fetchErr?.message);
       }
     }
 
-    // Save history items to local state & storage
+    const baseline: Record<string, any> = existingItem || {};
+    const displayDc = existingItem?.DC ? String(existingItem.DC).trim() : canonicalDc;
+
+    const nowDate = new Date();
+    const nowTs = nowDate.getTime();
+    const nowIso = nowDate.toISOString();
+    const formattedNow = nowDate.toLocaleString('pt-BR');
+    const uName = profile?.name || user?.displayName || user?.email || 'Usuário';
+    const uEmail = user?.email || '';
+
+    const updatePayload: Record<string, any> = sanitizeRecord({
+      ...bloco2,
+      _updatedAt: nowIso,
+      _updatedBy: uEmail,
+    });
+
+    // 3) Compute normalized diffs for EVERY editable key passed (never skip logging)
+    const logItems: HistoricoEdicaoItem[] = [];
+    let logSeq = 0;
+
+    Object.keys(bloco2).forEach((k) => {
+      if (k.startsWith('_')) return;
+      const rawOld = baseline[k];
+      const rawNew = (bloco2 as any)[k];
+
+      const normOld = normalizeFieldValueForDiff(rawOld, k);
+      const normNew = normalizeFieldValueForDiff(rawNew, k);
+
+      if (normOld !== normNew) {
+        const logId = generateUniqueHistoricoId(docId, nowTs, logSeq++);
+        logItems.push({
+          id: logId,
+          dc: displayDc,
+          userEmail: uEmail,
+          userName: uName,
+          usuario: uEmail ? `${uName} (${uEmail})` : uName,
+          usuarioNome: uName,
+          colunaEditada: k,
+          coluna: k,
+          valorAnterior: formatFieldValueForLog(rawOld),
+          valorNovo: formatFieldValueForLog(rawNew),
+          dataHora: formattedNow,
+          timestamp: nowTs,
+          origem: 'manual',
+        });
+      }
+    });
+
+    // 4) Persist local audit history immediately so it is never lost on slow/offline/timed-out writes
     if (logItems.length > 0) {
       setHistoricoEdicoes((prev) => {
         const next = deduplicateHistorico([...logItems, ...prev]);
@@ -1123,19 +1189,46 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       });
     }
 
-    // Optimistic local state update
-    setRegistros((prev) =>
-      prev.map((item) =>
-        item.DC === dc
+    // 5) Atomic batch update in Firestore: record update + all history audit logs
+    if (isFirebaseConfigured) {
+      try {
+        const batch = writeBatch(db);
+        batch.set(docRef, updatePayload, { merge: true });
+
+        if (logItems.length > 0) {
+          for (const logItem of logItems) {
+            const histRef = doc(db, 'historico_edicoes', logItem.id!);
+            batch.set(histRef, sanitizeRecord(logItem));
+          }
+        }
+
+        await commitBatchWithTimeout(batch, 20000, 'atualização de registro e histórico');
+      } catch (e: any) {
+        checkQuotaError(e);
+        console.warn('Erro ao salvar no Firestore via batch:', e?.message);
+        throw e;
+      }
+    }
+
+    // 6) Optimistic local state & cache update (using normalized DC match)
+    setRegistros((prev) => {
+      const next = prev.map((item) => {
+        const itemClean = cleanDC(item.DC) || String(item.DC || '').trim();
+        const isMatch =
+          itemClean.toUpperCase() === dcUpper ||
+          String(item.DC || '').trim().toUpperCase() === rawDc.toUpperCase();
+        return isMatch
           ? {
               ...item,
               ...bloco2,
               _updatedAt: updatePayload._updatedAt,
               _updatedBy: updatePayload._updatedBy,
             }
-          : item
-      )
-    );
+          : item;
+      });
+      saveLocalRegistros(next);
+      return next;
+    });
   };
 
   // 5. Manage Segmentations
@@ -1390,8 +1483,11 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           'Pendência (Implantação)': existente['Pendência (Implantação)'] || '',
           'Pendência (Celula Sap)': existente['Pendência (Celula Sap)'] || '',
           'Pendência (Projetos)': existente['Pendência (Projetos)'] || '',
-          'Data Previsão Entrega (Medição)': existente['Data Previsão Entrega (Medição)'] || '',
+          'Data Previsão Entrega (Implantação)': existente['Data Previsão Entrega (Implantação)'] || '',
+          'Data Previsão Entrega (Celula SAP)': existente['Data Previsão Entrega (Celula SAP)'] || '',
           'Data Previsão Entrega (Projeto)': existente['Data Previsão Entrega (Projeto)'] || '',
+          'Data Previsão Entrega (Asbuilt)': existente['Data Previsão Entrega (Asbuilt)'] || '',
+          'Data Previsão Entrega (Medição)': existente['Data Previsão Entrega (Medição)'] || '',
           'Responsavel': existente['Responsavel'] || '',
           'Data Tratativa': existente['Data Tratativa'] || '',
           'OBS (Medição)': existente['OBS (Medição)'] || '',
@@ -1466,8 +1562,11 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         'Pendência (Implantação)': '',
         'Pendência (Celula Sap)': '',
         'Pendência (Projetos)': '',
-        'Data Previsão Entrega (Medição)': '',
+        'Data Previsão Entrega (Implantação)': '',
+        'Data Previsão Entrega (Celula SAP)': '',
         'Data Previsão Entrega (Projeto)': '',
+        'Data Previsão Entrega (Asbuilt)': '',
+        'Data Previsão Entrega (Medição)': '',
         'Responsavel': '',
         'Data Tratativa': '',
         'OBS (Medição)': '',
@@ -1565,8 +1664,11 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
               'Pendência (Implantação)': '',
               'Pendência (Celula Sap)': '',
               'Pendência (Projetos)': '',
-              'Data Previsão Entrega (Medição)': '',
+              'Data Previsão Entrega (Implantação)': '',
+              'Data Previsão Entrega (Celula SAP)': '',
               'Data Previsão Entrega (Projeto)': '',
+              'Data Previsão Entrega (Asbuilt)': '',
+              'Data Previsão Entrega (Medição)': '',
               'Responsavel': '',
               'Data Tratativa': '',
               'OBS (Medição)': '',
@@ -1696,17 +1798,33 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const dcMapAtual = new Map<string, Registro>();
     registros.forEach((r) => {
-      if (r.DC) {
-        dcMapAtual.set(String(r.DC).trim().toUpperCase(), r);
+      const cleaned = cleanDC(r.DC) || String(r.DC || '').trim();
+      if (cleaned) {
+        dcMapAtual.set(cleaned.toUpperCase(), r);
       }
+    });
+
+    // Track evolving record values in case the same DC appears multiple times in one file
+    const evolvingMap = new Map<string, Record<string, any>>();
+    dcMapAtual.forEach((val, key) => {
+      evolvingMap.set(key, { ...val });
     });
 
     const notFoundRows: { dc: string; rowData: any }[] = [];
     const validUpdates: { dc: string; docId: string; campos: Record<string, any> }[] = [];
     const columnsDetected = new Set<string>();
+    const massivaLogItems: HistoricoEdicaoItem[] = [];
+
+    const importNow = new Date();
+    const importTs = importNow.getTime();
+    const importDataHora = importNow.toLocaleString('pt-BR');
+    const importUserName = profile?.name || user?.displayName || user?.email || 'Administrador';
+    const importUserEmail = user?.email || '';
+    let massivaLogSeq = 0;
 
     planilhaLinhas.forEach((linha) => {
-      const dcVal = extractRowField(linha, 'DC');
+      const rawDc = extractRowField(linha, 'DC');
+      const dcVal = cleanDC(rawDc) || rawDc;
       if (!dcVal) return;
 
       const dcUpper = dcVal.toUpperCase();
@@ -1716,6 +1834,8 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         notFoundRows.push({ dc: dcVal, rowData: linha });
       } else {
         const docId = registroExistente._id || getSafeDocId(registroExistente.DC || dcVal);
+        const displayDc = String(registroExistente.DC || dcVal).trim();
+        const prevState = evolvingMap.get(dcUpper) || registroExistente;
         const camposParaAtualizar: Record<string, any> = {};
 
         // Iterate through all columns in the uploaded row
@@ -1741,13 +1861,37 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
               }
 
               camposParaAtualizar[canonical] = strVal;
+
+              // Registrar no histórico APENAS campos que realmente mudaram
+              const rawOld = (prevState as any)[canonical];
+              const normOld = normalizeFieldValueForDiff(rawOld, canonical);
+              const normNew = normalizeFieldValueForDiff(strVal, canonical);
+
+              if (normOld !== normNew) {
+                massivaLogItems.push({
+                  id: generateUniqueHistoricoId(docId, importTs, massivaLogSeq++),
+                  dc: displayDc,
+                  userEmail: importUserEmail,
+                  userName: importUserName,
+                  usuario: importUserEmail ? `${importUserName} (${importUserEmail})` : importUserName,
+                  usuarioNome: importUserName,
+                  colunaEditada: canonical,
+                  coluna: canonical,
+                  valorAnterior: formatFieldValueForLog(rawOld),
+                  valorNovo: formatFieldValueForLog(strVal),
+                  dataHora: importDataHora,
+                  timestamp: importTs,
+                  origem: 'massiva',
+                });
+              }
             }
           }
         });
 
         if (Object.keys(camposParaAtualizar).length > 0) {
+          evolvingMap.set(dcUpper, { ...prevState, ...camposParaAtualizar });
           validUpdates.push({
-            dc: registroExistente.DC || dcVal,
+            dc: displayDc,
             docId,
             campos: camposParaAtualizar,
           });
@@ -1755,22 +1899,28 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     });
 
-    const totalOps = validUpdates.length;
+    const totalOps = validUpdates.length + massivaLogItems.length;
     let completedOps = 0;
 
     const reportProgress = (msg: string) => {
-      const pct = totalOps > 0 ? Math.round((completedOps / totalOps) * 100) : 100;
+      const pct = totalOps > 0 ? Math.min(99, Math.round((completedOps / totalOps) * 100)) : 100;
       onProgress?.(pct, msg);
     };
 
     reportProgress('Processando atualizações massivas...');
 
-    // Optimistically update local state & cache
+    // Optimistically update local state & cache (merge all updates per DC in order)
+    const mergedUpdatesByDc = new Map<string, Record<string, any>>();
+    validUpdates.forEach((u) => {
+      const k = (cleanDC(u.dc) || u.dc).toUpperCase();
+      mergedUpdatesByDc.set(k, { ...(mergedUpdatesByDc.get(k) || {}), ...u.campos });
+    });
+
     const updatedList = registros.map((item) => {
-      const dcUpper = String(item.DC || '').trim().toUpperCase();
-      const foundUpdate = validUpdates.find((u) => u.dc.toUpperCase() === dcUpper);
-      if (foundUpdate) {
-        return { ...item, ...foundUpdate.campos };
+      const dcKey = (cleanDC(item.DC) || String(item.DC || '').trim()).toUpperCase();
+      const foundCampos = mergedUpdatesByDc.get(dcKey);
+      if (foundCampos) {
+        return { ...item, ...foundCampos };
       }
       return item;
     });
@@ -1797,7 +1947,10 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       localStorage.setItem(LOCAL_STORAGE_META_KEY, JSON.stringify(metaInfo));
     } catch (e) {}
 
-    // If Firebase is configured, sync to Firestore
+    let historyWarning: string | null = null;
+    let historyLoggedCount = massivaLogItems.length;
+
+    // If Firebase is configured, sync updated records to Firestore first
     if (isFirebaseConfigured && validUpdates.length > 0) {
       const BATCH_SIZE = 200;
       const totalBatches = Math.ceil(validUpdates.length / BATCH_SIZE);
@@ -1826,7 +1979,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           console.error('Falha de gravação no Firestore (lote massivo):', e);
         }
         completedOps += chunk.length;
-        reportProgress(`Gravando registros... (${completedOps}/${totalOps})`);
+        reportProgress(`Gravando registros... (${Math.min(completedOps, validUpdates.length)}/${validUpdates.length})`);
       }
 
       if (failedBatches > 0) {
@@ -1846,6 +1999,52 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     }
 
+    // Save mass import history logs to local state/cache immediately
+    if (massivaLogItems.length > 0) {
+      setHistoricoEdicoes((prev) => {
+        const next = deduplicateHistorico([...massivaLogItems, ...prev]);
+        saveLocalHistorico(next);
+        return next;
+      });
+    }
+
+    // Write mass import history logs to Firestore in batches of 420 operations
+    // If any history batch fails, DO NOT undo the import — warn the user clearly.
+    if (isFirebaseConfigured && massivaLogItems.length > 0) {
+      const HIST_BATCH_SIZE = 420;
+      let histSuccessCount = 0;
+      let histFailedBatches = 0;
+      let histFailedItems = 0;
+
+      for (let i = 0; i < massivaLogItems.length; i += HIST_BATCH_SIZE) {
+        const chunk = massivaLogItems.slice(i, i + HIST_BATCH_SIZE);
+        const batch = writeBatch(db);
+        chunk.forEach((logItem) => {
+          const histRef = doc(db, 'historico_edicoes', logItem.id!);
+          batch.set(histRef, sanitizeRecord(logItem));
+        });
+
+        try {
+          await commitBatchWithTimeout(batch, 30000, 'gravação de histórico da importação massiva');
+          histSuccessCount += chunk.length;
+        } catch (histErr: any) {
+          checkQuotaError(histErr);
+          histFailedBatches++;
+          histFailedItems += chunk.length;
+          console.warn('Falha ao gravar lote de histórico da importação massiva:', histErr?.message || histErr);
+        }
+        completedOps += chunk.length;
+        reportProgress(
+          `Gravando histórico de auditoria... (${Math.min(i + chunk.length, massivaLogItems.length)}/${massivaLogItems.length})`
+        );
+      }
+
+      historyLoggedCount = histSuccessCount;
+      if (histFailedBatches > 0) {
+        historyWarning = `Os registros foram atualizados com sucesso, porém ${histFailedBatches} lote(s) do histórico (${histFailedItems} de ${massivaLogItems.length} alterações) falharam ao gravar no Firestore. As alterações permanecem no cache local deste navegador.`;
+      }
+    }
+
     reportProgress('Atualizando lista...');
     onProgress?.(100, 'Importação massiva concluída com sucesso!');
 
@@ -1854,6 +2053,8 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       updatedRows: validUpdates.length,
       notFoundRows,
       updatedColumns: Array.from(columnsDetected),
+      historyLoggedCount,
+      historyWarning,
     };
   };
 
@@ -1889,8 +2090,11 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         'Pendência (Implantação)': 'OK',
         'Pendência (Celula Sap)': 'OK',
         'Pendência (Projetos)': 'OK',
-        'Data Previsão Entrega (Medição)': '15/09/2024',
+        'Data Previsão Entrega (Implantação)': '05/09/2024',
+        'Data Previsão Entrega (Celula SAP)': '08/09/2024',
         'Data Previsão Entrega (Projeto)': '10/09/2024',
+        'Data Previsão Entrega (Asbuilt)': '12/09/2024',
+        'Data Previsão Entrega (Medição)': '15/09/2024',
         'Responsavel': 'MEDIÇÃO',
         'Data Tratativa': '30/08/2024',
         'OBS (Medição)': 'Obra em ritmo acelerado. Medição parcial liberada.',
@@ -1924,8 +2128,11 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         'Pendência (Implantação)': 'FOTOS',
         'Pendência (Celula Sap)': 'BAIXA PARCIAL',
         'Pendência (Projetos)': 'ASBUILT',
-        'Data Previsão Entrega (Medição)': '22/09/2024',
+        'Data Previsão Entrega (Implantação)': '14/09/2024',
+        'Data Previsão Entrega (Celula SAP)': '16/09/2024',
         'Data Previsão Entrega (Projeto)': '18/09/2024',
+        'Data Previsão Entrega (Asbuilt)': '20/09/2024',
+        'Data Previsão Entrega (Medição)': '22/09/2024',
         'Responsavel': 'IMPLANTAÇÃO',
         'Data Tratativa': '29/08/2024',
         'OBS (Medição)': 'Aguardando envio das fotos de campo e atualização do As-Built.',
@@ -1959,8 +2166,11 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         'Pendência (Implantação)': 'OK',
         'Pendência (Celula Sap)': 'OK',
         'Pendência (Projetos)': 'OK',
-        'Data Previsão Entrega (Medição)': '05/09/2024',
+        'Data Previsão Entrega (Implantação)': '01/09/2024',
+        'Data Previsão Entrega (Celula SAP)': '01/09/2024',
         'Data Previsão Entrega (Projeto)': '02/09/2024',
+        'Data Previsão Entrega (Asbuilt)': '03/09/2024',
+        'Data Previsão Entrega (Medição)': '05/09/2024',
         'Responsavel': 'FINALIZADO',
         'Data Tratativa': '30/08/2024',
         'OBS (Medição)': 'Documentação completa e medição final deferida.',
@@ -1994,8 +2204,11 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         'Pendência (Implantação)': 'VALIDAÇÃO APP DE OBRAS',
         'Pendência (Celula Sap)': 'TRATATIVA SAP HANNA',
         'Pendência (Projetos)': 'CADASTRO NETWIN',
-        'Data Previsão Entrega (Medição)': '28/09/2024',
+        'Data Previsão Entrega (Implantação)': '20/09/2024',
+        'Data Previsão Entrega (Celula SAP)': '22/09/2024',
         'Data Previsão Entrega (Projeto)': '25/09/2024',
+        'Data Previsão Entrega (Asbuilt)': '26/09/2024',
+        'Data Previsão Entrega (Medição)': '28/09/2024',
         'Responsavel': 'CELULA SAP',
         'Data Tratativa': '31/08/2024',
         'OBS (Medição)': 'Reserva de material travada no SAP Hanna.',
@@ -2029,8 +2242,11 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         'Pendência (Implantação)': 'DIARIO/TESTE',
         'Pendência (Celula Sap)': 'OK',
         'Pendência (Projetos)': 'OK',
-        'Data Previsão Entrega (Medição)': '12/09/2024',
+        'Data Previsão Entrega (Implantação)': '05/09/2024',
+        'Data Previsão Entrega (Celula SAP)': '06/09/2024',
         'Data Previsão Entrega (Projeto)': '08/09/2024',
+        'Data Previsão Entrega (Asbuilt)': '10/09/2024',
+        'Data Previsão Entrega (Medição)': '12/09/2024',
         'Responsavel': 'PROJETO',
         'Data Tratativa': '27/08/2024',
         'OBS (Medição)': 'Diário de obras recebido, pendente teste OTDR.',

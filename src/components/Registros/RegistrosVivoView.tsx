@@ -12,6 +12,7 @@ import {
   getVivoDisplayOrBlank,
 } from '../../types';
 import { exportarRegistrosVivoParaExcel } from '../../utils/excel';
+import { sortRecordsByColumn } from '../../utils/sortUtils';
 import { parseCurrencyValue, formatBRL } from '../../utils/currency';
 import { parseMesAnoSortKey, normalizeMesInputValue } from '../../utils/monthUtils';
 import { MultiSelectFilter } from './MultiSelectFilter';
@@ -377,46 +378,10 @@ export const RegistrosVivoView: React.FC<RegistrosVivoViewProps> = ({
     };
   }, [filteredRegistrosVivo]);
 
-  // Sorting
+  // Sorting (Excel-like automatic type detection: number, date, month, natural text)
   const sortedRegistrosVivo = useMemo(() => {
-    const list = [...filteredRegistrosVivo];
-    if (!sortColumn) return list;
-
-    list.sort((a, b) => {
-      const valA = ((a as any)[sortColumn] || '').toString().toLowerCase();
-      const valB = ((b as any)[sortColumn] || '').toString().toLowerCase();
-
-      if (
-        sortColumn === 'OSP ORÇAMENTO' ||
-        sortColumn === 'OSP MEDIDO' ||
-        sortColumn === 'Faturado' ||
-        sortColumn === 'Produção Bi R$'
-      ) {
-        const numA = parseCurrencyValue((a as any)[sortColumn]);
-        const numB = parseCurrencyValue((b as any)[sortColumn]);
-        return sortDirection === 'asc' ? numA - numB : numB - numA;
-      }
-
-      if (sortColumn === 'Mês Input') {
-        const keyA = parseMesAnoSortKey(normalizeMesInputValue(a['Mês Input']) || a['Mês Input']);
-        const keyB = parseMesAnoSortKey(normalizeMesInputValue(b['Mês Input']) || b['Mês Input']);
-        if (keyA !== keyB) {
-          return sortDirection === 'asc' ? keyA - keyB : keyB - keyA;
-        }
-      }
-
-      const numA = parseFloat(valA.replace(/[^\d.-]/g, ''));
-      const numB = parseFloat(valB.replace(/[^\d.-]/g, ''));
-      if (!isNaN(numA) && !isNaN(numB) && !valA.includes('/') && !valB.includes('/')) {
-        return sortDirection === 'asc' ? numA - numB : numB - numA;
-      }
-
-      if (valA < valB) return sortDirection === 'asc' ? -1 : 1;
-      if (valA > valB) return sortDirection === 'asc' ? 1 : -1;
-      return 0;
-    });
-
-    return list;
+    if (!sortColumn) return [...filteredRegistrosVivo];
+    return sortRecordsByColumn(filteredRegistrosVivo, sortColumn, sortDirection);
   }, [filteredRegistrosVivo, sortColumn, sortDirection]);
 
   const handleSort = (col: string) => {

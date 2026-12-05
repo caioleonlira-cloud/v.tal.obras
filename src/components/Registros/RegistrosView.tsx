@@ -21,6 +21,7 @@ import {
   exportarRelatorioHistoricoParaExcel,
   isValidDC,
 } from '../../utils/excel';
+import { sortRecordsByColumn } from '../../utils/sortUtils';
 import { parseCurrencyValue, formatBRL } from '../../utils/currency';
 import {
   getRegistroFilterValue,
@@ -753,48 +754,28 @@ export const RegistrosView: React.FC<RegistrosViewProps> = ({
     };
   }, [filteredRegistros]);
 
-  // Sort Registros
+  // Sort Registros (Excel-like automatic type detection: number, date, month, natural text)
   const sortedRegistros = useMemo(() => {
-    const list = [...filteredRegistros];
-    if (!sortColumn) return list;
+    if (!sortColumn) return [...filteredRegistros];
 
-    list.sort((a, b) => {
-      let valA = '';
-      let valB = '';
-      if (sortColumn === 'TIPO (Cateira)' || sortColumn === 'TIPO (Carteira)' || sortColumn === 'TIPO (CARTEIRA)') {
-        valA = getRegistroCarteira(a).toLowerCase();
-        valB = getRegistroCarteira(b).toLowerCase();
-      } else if (sortColumn === 'Plan. Estruturante' || sortColumn === 'Backlog/Input?' || sortColumn === 'Backlog/Input') {
-        valA = getRegistroPlanEstruturante(a).toLowerCase();
-        valB = getRegistroPlanEstruturante(b).toLowerCase();
-      } else if (sortColumn === 'Tipo de DC') {
-        valA = getRegistroTipoDC(a).toLowerCase();
-        valB = getRegistroTipoDC(b).toLowerCase();
-      } else if (sortColumn === 'Mês Input') {
-        valA = getRegistroMesInput(a).toLowerCase();
-        valB = getRegistroMesInput(b).toLowerCase();
-      } else if (sortColumn === 'R$ Produção BI.') {
-        const numA = parseCurrencyValue((a as any)['R$ Produção BI.']);
-        const numB = parseCurrencyValue((b as any)['R$ Produção BI.']);
-        return sortDirection === 'asc' ? numA - numB : numB - numA;
-      } else {
-        valA = ((a as any)[sortColumn] || '').toString().toLowerCase();
-        valB = ((b as any)[sortColumn] || '').toString().toLowerCase();
+    return sortRecordsByColumn(filteredRegistros, sortColumn, sortDirection, (item, col) => {
+      if (col === 'TIPO (Cateira)' || col === 'TIPO (Carteira)' || col === 'TIPO (CARTEIRA)') {
+        return getRegistroCarteira(item);
       }
-
-      // Numeric comparison
-      const numA = parseFloat(valA.replace(/[^\d.-]/g, ''));
-      const numB = parseFloat(valB.replace(/[^\d.-]/g, ''));
-      if (!isNaN(numA) && !isNaN(numB) && !valA.includes('/') && !valB.includes('/')) {
-        return sortDirection === 'asc' ? numA - numB : numB - numA;
+      if (col === 'Plan. Estruturante' || col === 'Backlog/Input?' || col === 'Backlog/Input') {
+        return getRegistroPlanEstruturante(item);
       }
-
-      if (valA < valB) return sortDirection === 'asc' ? -1 : 1;
-      if (valA > valB) return sortDirection === 'asc' ? 1 : -1;
-      return 0;
+      if (col === 'Tipo de DC') {
+        return getRegistroTipoDC(item);
+      }
+      if (col === 'Mês Input') {
+        return getRegistroMesInput(item);
+      }
+      if (col === 'REG') {
+        return getRegistroRegional(item) || (item as any).REG;
+      }
+      return (item as any)[col];
     });
-
-    return list;
   }, [filteredRegistros, sortColumn, sortDirection]);
 
   // Paginated Slices

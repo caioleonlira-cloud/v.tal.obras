@@ -83,6 +83,8 @@ export const ImportacaoMassiva: React.FC = () => {
     updatedRows: number;
     notFoundRows: { dc: string; rowData: any }[];
     updatedColumns: string[];
+    historyLoggedCount?: number;
+    historyWarning?: string | null;
   } | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -1101,6 +1103,33 @@ export const ImportacaoMassiva: React.FC = () => {
               </div>
             </div>
           )}
+
+          {/* V.TAL Audit History Status / Warning */}
+          {detectedClient === 'VTAL' && result.historyWarning && (
+            <div className="p-4 bg-amber-50 border border-amber-300 rounded-xl flex items-start space-x-2.5 text-xs text-amber-900">
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <div>
+                <p className="font-bold">Aviso sobre o Histórico de Edições</p>
+                <p className="mt-0.5 text-amber-800 leading-relaxed">{result.historyWarning}</p>
+              </div>
+            </div>
+          )}
+
+          {detectedClient === 'VTAL' &&
+            !result.historyWarning &&
+            typeof result.historyLoggedCount === 'number' &&
+            result.historyLoggedCount > 0 && (
+              <div className="p-3.5 bg-blue-50/70 border border-blue-200 rounded-xl flex items-center space-x-2 text-xs text-blue-900">
+                <CheckCircle2 className="w-4 h-4 text-blue-600 shrink-0" />
+                <span>
+                  <strong>{result.historyLoggedCount.toLocaleString('pt-BR')}</strong>{' '}
+                  {result.historyLoggedCount === 1
+                    ? 'alteração de campo registrada'
+                    : 'alterações de campos registradas'}{' '}
+                  no Histórico de Edições com a etiqueta <strong>Importação massiva</strong>.
+                </span>
+              </div>
+            )}
 
           {/* Report of non-existent IDs if any */}
           {result.notFoundRows.length > 0 && (

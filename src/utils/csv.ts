@@ -339,12 +339,24 @@ export function matchCanonicalColumn(rawHeader: string): string | null {
     return 'Pendência (Projetos)';
   }
 
-  if (clean.includes('PREV') && (clean.includes('MED') || clean.includes('MEDICAO'))) {
-    return 'Data Previsão Entrega (Medição)';
+  if (clean.includes('PREV') && clean.includes('IMPLANT')) {
+    return 'Data Previsão Entrega (Implantação)';
+  }
+
+  if (clean.includes('PREV') && (clean.includes('SAP') || clean.includes('CELULA'))) {
+    return 'Data Previsão Entrega (Celula SAP)';
   }
 
   if (clean.includes('PREV') && (clean.includes('PROJET') || clean.includes('PROJ'))) {
     return 'Data Previsão Entrega (Projeto)';
+  }
+
+  if (clean.includes('PREV') && (clean.includes('ASBUILT') || clean.includes('AS BUILT'))) {
+    return 'Data Previsão Entrega (Asbuilt)';
+  }
+
+  if (clean.includes('PREV') && (clean.includes('MED') || clean.includes('MEDICAO'))) {
+    return 'Data Previsão Entrega (Medição)';
   }
 
   if (
@@ -384,8 +396,11 @@ export function matchCanonicalColumn(rawHeader: string): string | null {
  */
 export const DATE_COLUMNS = new Set([
   'Data Status',
-  'Data Previsão Entrega (Medição)',
+  'Data Previsão Entrega (Implantação)',
+  'Data Previsão Entrega (Celula SAP)',
   'Data Previsão Entrega (Projeto)',
+  'Data Previsão Entrega (Asbuilt)',
+  'Data Previsão Entrega (Medição)',
   'Data Tratativa',
 ]);
 
@@ -484,7 +499,7 @@ export function recoverIdentifierFromDC(
 /**
  * 1) COLUNAS DE DATA:
  * - Registros / Matriz: Data Status
- * - Acompanhamento: Data Previsão Entrega (Medição), Data Previsão Entrega (Projeto), Data Tratativa
+ * - Acompanhamento: Data Previsão Entrega (Implantação), Data Previsão Entrega (Celula SAP), Data Previsão Entrega (Projeto), Data Previsão Entrega (Asbuilt), Data Previsão Entrega (Medição), Data Tratativa
  * Aceita:
  * - dd/mm/aaaa, d/m/aaaa e dd/mm/aa
  * - dd/mm/aaaa HH:mm e dd/mm/aaaa HH:mm:ss
@@ -1450,8 +1465,11 @@ export function downloadModeloImportacaoMassiva() {
       'Pendência (Implantação)': 'OK',
       'Pendência (Celula Sap)': 'OK',
       'Pendência (Projetos)': 'OK',
-      'Data Previsão Entrega (Medição)': '15/09/2024',
+      'Data Previsão Entrega (Implantação)': '05/09/2024',
+      'Data Previsão Entrega (Celula SAP)': '08/09/2024',
       'Data Previsão Entrega (Projeto)': '10/09/2024',
+      'Data Previsão Entrega (Asbuilt)': '12/09/2024',
+      'Data Previsão Entrega (Medição)': '15/09/2024',
       'Responsavel': 'MEDIÇÃO',
       'Data Tratativa': '30/08/2024',
       'OBS (Medição)': 'Aguardando validação da medição em campo.',
@@ -1463,8 +1481,11 @@ export function downloadModeloImportacaoMassiva() {
       'Pendência (Implantação)': 'FOTOS',
       'Pendência (Celula Sap)': 'BAIXA PARCIAL',
       'Pendência (Projetos)': 'ASBUILT',
-      'Data Previsão Entrega (Medição)': '25/09/2024',
+      'Data Previsão Entrega (Implantação)': '15/09/2024',
+      'Data Previsão Entrega (Celula SAP)': '18/09/2024',
       'Data Previsão Entrega (Projeto)': '20/09/2024',
+      'Data Previsão Entrega (Asbuilt)': '22/09/2024',
+      'Data Previsão Entrega (Medição)': '25/09/2024',
       'Responsavel': 'IMPLANTAÇÃO',
       'Data Tratativa': '28/08/2024',
       'OBS (Medição)': 'Pendente envio de fotos complementares.',
@@ -1480,7 +1501,7 @@ export function downloadModeloImportacaoMassiva() {
 
 /**
  * 2) EXPORTAÇÃO A: VTAL_OBRAS_Export_AAAA-MM-DD.csv (aba Registros)
- * Colunas na ordem exata: 25 colunas do Bloco 1 + 10 colunas do Bloco 2 (sem DC duplicada)
+ * Colunas na ordem exata: 26 colunas do Bloco 1 + 13 colunas do Bloco 2 (sem DC duplicada)
  */
 export function exportarRegistrosParaCSV(registros: Registro[], nomeArquivo = 'VTAL_OBRAS_Export') {
   const exportHeaders = ALL_COLUMNS.map((col) =>
@@ -1532,6 +1553,7 @@ export function exportarRelatorioHistoricoParaCSV(
     'DC (Obra)',
     'Usuário que editou',
     'Coluna editada',
+    'Origem',
     'Data/Hora da edição',
     'Valor Anterior',
     'Valor Novo',
@@ -1543,13 +1565,14 @@ export function exportarRelatorioHistoricoParaCSV(
     const dc = item.dc || '';
     const user = item.userName ? `${item.userName} (${item.userEmail})` : item.userEmail || '';
     const col = item.colunaEditada || item.coluna || '';
+    const origem = item.origem === 'massiva' ? 'Importação massiva' : 'Edição manual';
     const dt = item.timestamp
       ? formatDateTimeForCSV(item.timestamp)
       : formatDateTimeForCSV(item.dataHora);
     const ant = item.valorAnterior || '—';
     const nov = item.valorNovo || '—';
 
-    return [dc, user, col, dt, ant, nov].map(escapeCSVCell).join(';');
+    return [dc, user, col, origem, dt, ant, nov].map(escapeCSVCell).join(';');
   });
 
   const csvContent = [headerLine, ...dataLines].join('\r\n') + '\r\n';
@@ -1595,7 +1618,7 @@ const VIVO_NUMERIC_COLUMNS = new Set([
   'Produção Bi R$',
 ]);
 
-const VIVO_DATE_COLUMNS = new Set([
+export const VIVO_DATE_COLUMNS = new Set([
   'Data Status',
   'Data Medição',
   'PRAZO DE MEDIÇÃO',

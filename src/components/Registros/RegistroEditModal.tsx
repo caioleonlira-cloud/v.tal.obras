@@ -37,8 +37,11 @@ export const RegistroEditModal: React.FC<RegistroEditModalProps> = ({
     'Pendência (Implantação)': '',
     'Pendência (Celula Sap)': '',
     'Pendência (Projetos)': '',
-    'Data Previsão Entrega (Medição)': '',
+    'Data Previsão Entrega (Implantação)': '',
+    'Data Previsão Entrega (Celula SAP)': '',
     'Data Previsão Entrega (Projeto)': '',
+    'Data Previsão Entrega (Asbuilt)': '',
+    'Data Previsão Entrega (Medição)': '',
     'Responsavel': '',
     'Data Tratativa': '',
     'OBS (Medição)': '',
@@ -68,8 +71,11 @@ export const RegistroEditModal: React.FC<RegistroEditModalProps> = ({
         'Pendência (Implantação)': registro['Pendência (Implantação)'] || '',
         'Pendência (Celula Sap)': registro['Pendência (Celula Sap)'] || '',
         'Pendência (Projetos)': registro['Pendência (Projetos)'] || '',
-        'Data Previsão Entrega (Medição)': registro['Data Previsão Entrega (Medição)'] || '',
+        'Data Previsão Entrega (Implantação)': registro['Data Previsão Entrega (Implantação)'] || '',
+        'Data Previsão Entrega (Celula SAP)': registro['Data Previsão Entrega (Celula SAP)'] || '',
         'Data Previsão Entrega (Projeto)': registro['Data Previsão Entrega (Projeto)'] || '',
+        'Data Previsão Entrega (Asbuilt)': registro['Data Previsão Entrega (Asbuilt)'] || '',
+        'Data Previsão Entrega (Medição)': registro['Data Previsão Entrega (Medição)'] || '',
         'Responsavel': registro['Responsavel'] || '',
         'Data Tratativa': registro['Data Tratativa'] || '',
         'OBS (Medição)': registro['OBS (Medição)'] || '',
@@ -108,8 +114,11 @@ export const RegistroEditModal: React.FC<RegistroEditModalProps> = ({
 
     // Validação estrita de preenchimento de datas
     const dateFields = [
-      { key: 'Data Previsão Entrega (Medição)', label: 'Data Previsão Entrega (Medição)' },
+      { key: 'Data Previsão Entrega (Implantação)', label: 'Data Previsão Entrega (Implantação)' },
+      { key: 'Data Previsão Entrega (Celula SAP)', label: 'Data Previsão Entrega (Celula SAP)' },
       { key: 'Data Previsão Entrega (Projeto)', label: 'Data Previsão Entrega (Projeto)' },
+      { key: 'Data Previsão Entrega (Asbuilt)', label: 'Data Previsão Entrega (Asbuilt)' },
+      { key: 'Data Previsão Entrega (Medição)', label: 'Data Previsão Entrega (Medição)' },
       { key: 'Data Tratativa', label: 'Data Tratativa' },
     ];
 

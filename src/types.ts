@@ -33,8 +33,11 @@ export interface RegistroBloco2 {
   'Pendência (Implantação)': string;
   'Pendência (Celula Sap)': string;
   'Pendência (Projetos)': string;
-  'Data Previsão Entrega (Medição)': string;
+  'Data Previsão Entrega (Implantação)': string;
+  'Data Previsão Entrega (Celula SAP)': string;
   'Data Previsão Entrega (Projeto)': string;
+  'Data Previsão Entrega (Asbuilt)': string;
+  'Data Previsão Entrega (Medição)': string;
   'Responsavel': string;
   'Data Tratativa': string;
   'OBS (Medição)': string;
@@ -57,6 +60,8 @@ export interface ImportMetadata {
   removidas?: number;
 }
 
+export type HistoricoOrigem = 'manual' | 'massiva';
+
 export interface HistoricoEdicaoItem {
   id?: string;
   dc: string;
@@ -70,6 +75,7 @@ export interface HistoricoEdicaoItem {
   valorNovo: string;
   dataHora: string;
   timestamp?: number;
+  origem?: HistoricoOrigem;
 }
 
 export type UserRole = 'ADM' | 'PADRAO';
@@ -135,8 +141,11 @@ export const BLOCO_2_KEYS: (keyof RegistroBloco2)[] = [
   'Pendência (Implantação)',
   'Pendência (Celula Sap)',
   'Pendência (Projetos)',
-  'Data Previsão Entrega (Medição)',
+  'Data Previsão Entrega (Implantação)',
+  'Data Previsão Entrega (Celula SAP)',
   'Data Previsão Entrega (Projeto)',
+  'Data Previsão Entrega (Asbuilt)',
+  'Data Previsão Entrega (Medição)',
   'Responsavel',
   'Data Tratativa',
   'OBS (Medição)',
@@ -150,8 +159,11 @@ export const BLOCO_2_SEGMENTATION_MAP: Record<string, SegmentacaoKey | 'date' | 
   'Pendência (Implantação)': 'IMPLANTAÇÃO',
   'Pendência (Celula Sap)': 'CELULA SAP',
   'Pendência (Projetos)': 'PROJETOS',
-  'Data Previsão Entrega (Medição)': 'date',
+  'Data Previsão Entrega (Implantação)': 'date',
+  'Data Previsão Entrega (Celula SAP)': 'date',
   'Data Previsão Entrega (Projeto)': 'date',
+  'Data Previsão Entrega (Asbuilt)': 'date',
+  'Data Previsão Entrega (Medição)': 'date',
   'Responsavel': 'RESP.',
   'Data Tratativa': 'date',
   'OBS (Medição)': 'text',

@@ -31,8 +31,11 @@
         "Pendência (Implantação)": { "type": "string" },
         "Pendência (Celula Sap)": { "type": "string" },
         "Pendência (Projetos)": { "type": "string" },
-        "Data Previsão Entrega (Medição)": { "type": "string" },
+        "Data Previsão Entrega (Implantação)": { "type": "string" },
+        "Data Previsão Entrega (Celula SAP)": { "type": "string" },
         "Data Previsão Entrega (Projeto)": { "type": "string" },
+        "Data Previsão Entrega (Asbuilt)": { "type": "string" },
+        "Data Previsão Entrega (Medição)": { "type": "string" },
         "Responsavel": { "type": "string" },
         "Data Tratativa": { "type": "string" },
         "OBS (Medição)": { "type": "string" },
@@ -72,7 +75,8 @@
         "userName": { "type": "string" },
         "userEmail": { "type": "string" },
         "dataHora": { "type": "string" },
-        "timestamp": { "type": "number" }
+        "timestamp": { "type": "number" },
+        "origem": { "type": "string", "enum": ["manual", "massiva"], "description": "Origem da alteração (edição manual ou importação massiva)" }
       },
       "required": ["dc", "colunaEditada", "valorNovo", "timestamp"]
     },

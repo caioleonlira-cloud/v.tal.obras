@@ -328,7 +328,7 @@ export const RegistroBloco2Form: React.FC<RegistroBloco2FormProps> = ({
             Bloco 2 — Preenchimento & Acompanhamento
           </h4>
           <span className="fs-modal-caption text-slate-400 font-normal">
-            (Colunas W a AF)
+            (Colunas AA a AM)
           </span>
         </div>
         <div>
@@ -408,28 +408,49 @@ export const RegistroBloco2Form: React.FC<RegistroBloco2FormProps> = ({
             onClose={closeDropdown}
           />
 
-          {/* Linha 3 - Coluna 1: Data Previsão Entrega (Medição) */}
+          {/* Linha 3 - Coluna 1: Data Previsão Entrega (Implantação) */}
           <DateInputGroup
-            label="Data Previsão Entrega (Medição)"
-            value={formData['Data Previsão Entrega (Medição)'] || ''}
-            onChange={(val) => handleChange('Data Previsão Entrega (Medição)', val)}
+            label="Data Previsão Entrega (Implantação)"
+            value={formData['Data Previsão Entrega (Implantação)'] || ''}
+            onChange={(val) => handleChange('Data Previsão Entrega (Implantação)', val)}
           />
 
-          {/* Linha 3 - Coluna 2: Data Previsão Entrega (Projeto) */}
+          {/* Linha 3 - Coluna 2: Data Previsão Entrega (Celula SAP) */}
+          <DateInputGroup
+            label="Data Previsão Entrega (Celula SAP)"
+            value={formData['Data Previsão Entrega (Celula SAP)'] || ''}
+            onChange={(val) => handleChange('Data Previsão Entrega (Celula SAP)', val)}
+          />
+
+          {/* Linha 3 - Coluna 3: Data Previsão Entrega (Projeto) */}
           <DateInputGroup
             label="Data Previsão Entrega (Projeto)"
             value={formData['Data Previsão Entrega (Projeto)'] || ''}
             onChange={(val) => handleChange('Data Previsão Entrega (Projeto)', val)}
           />
 
-          {/* Linha 3 - Coluna 3: Data Tratativa */}
+          {/* Linha 4 - Coluna 1: Data Previsão Entrega (Asbuilt) */}
+          <DateInputGroup
+            label="Data Previsão Entrega (Asbuilt)"
+            value={formData['Data Previsão Entrega (Asbuilt)'] || ''}
+            onChange={(val) => handleChange('Data Previsão Entrega (Asbuilt)', val)}
+          />
+
+          {/* Linha 4 - Coluna 2: Data Previsão Entrega (Medição) */}
+          <DateInputGroup
+            label="Data Previsão Entrega (Medição)"
+            value={formData['Data Previsão Entrega (Medição)'] || ''}
+            onChange={(val) => handleChange('Data Previsão Entrega (Medição)', val)}
+          />
+
+          {/* Linha 4 - Coluna 3: Data Tratativa */}
           <DateInputGroup
             label="Data Tratativa"
             value={formData['Data Tratativa'] || ''}
             onChange={(val) => handleChange('Data Tratativa', val)}
           />
 
-          {/* Linha 4 - Largura Total: OBS (Medição) */}
+          {/* Linha 5 - Largura Total: OBS (Medição) */}
           <div className="col-span-1 md:col-span-3">
             <label className="block fs-modal-label font-semibold text-slate-700 mb-0.5">
               OBS (Medição)
