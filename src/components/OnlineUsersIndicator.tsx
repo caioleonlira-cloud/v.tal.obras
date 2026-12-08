@@ -11,14 +11,20 @@ import { OnlineUserInfo } from '../hooks/useOnlinePresence';
 interface OnlineUsersIndicatorProps {
   onlineCount: number;
   onlineUsers: OnlineUserInfo[];
+  onOpenChange?: (isOpen: boolean) => void;
 }
 
 export const OnlineUsersIndicator: React.FC<OnlineUsersIndicatorProps> = ({
   onlineCount,
   onlineUsers,
+  onOpenChange,
 }) => {
   const [isOpen, setIsOpen] = useState(false);
   const popoverRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    onOpenChange?.(isOpen);
+  }, [isOpen, onOpenChange]);
 
   // Close popover when clicking outside
   useEffect(() => {
@@ -48,13 +54,17 @@ export const OnlineUsersIndicator: React.FC<OnlineUsersIndicatorProps> = ({
         <Users className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
         <span
           className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-            onlineCount > 0
-              ? 'bg-cyan-400 animate-pulse'
-              : 'bg-slate-400'
+            isOpen
+              ? onlineCount > 0
+                ? 'bg-cyan-400 animate-pulse'
+                : 'bg-slate-400'
+              : 'bg-cyan-400'
           }`}
         />
         <span className="font-semibold tracking-tight">
-          {onlineCount} {onlineCount === 1 ? 'Usuário Online' : 'Usuários Online'}
+          {isOpen
+            ? `${onlineCount} ${onlineCount === 1 ? 'Usuário Online' : 'Usuários Online'}`
+            : 'Usuários Online'}
         </span>
       </button>
 

@@ -1,6 +1,11 @@
 import React, { useState, useRef } from 'react';
 import { useAuth } from '../../context/AuthContext';
-import { useData, ExecutarImportacaoVivoResult } from '../../context/DataContext';
+import {
+  useData,
+  ExecutarImportacaoVivoResult,
+  ImportPadraoDiff,
+  ImportPadraoVivoDiff,
+} from '../../context/DataContext';
 import {
   readExcelFile,
   readCSVFileVivo,
@@ -56,28 +61,10 @@ export const ImportacaoPadrao: React.FC = () => {
   const [detectedClient, setDetectedClient] = useState<'VTAL' | 'VIVO' | null>(null);
 
   // Analysis / Diff state for V.TAL
-  const [diffVtal, setDiffVtal] = useState<{
-    novas: RegistroBloco1[];
-    removidas: Registro[];
-    atualizadas: {
-      dc: string;
-      antigoBloco1: Partial<RegistroBloco1>;
-      novoBloco1: RegistroBloco1;
-      bloco2Existente: any;
-    }[];
-  } | null>(null);
+  const [diffVtal, setDiffVtal] = useState<ImportPadraoDiff | null>(null);
 
   // Analysis / Diff state for VIVO
-  const [diffVivo, setDiffVivo] = useState<{
-    novas: RegistroVivoBloco1[];
-    removidas: RegistroVivo[];
-    atualizadas: {
-      id: string;
-      antigoBloco1: Partial<RegistroVivoBloco1>;
-      novoBloco1: RegistroVivoBloco1;
-      bloco2Existente: any;
-    }[];
-  } | null>(null);
+  const [diffVivo, setDiffVivo] = useState<ImportPadraoVivoDiff | null>(null);
 
   // Pre-import report state for VIVO (integrity check)
   const [preImportReportVivo, setPreImportReportVivo] = useState<VivoPreImportReport | null>(null);
@@ -259,6 +246,7 @@ export const ImportacaoPadrao: React.FC = () => {
   // Preview counts & items
   const novasCount = detectedClient === 'VTAL' ? diffVtal?.novas.length || 0 : diffVivo?.novas.length || 0;
   const atualizadasCount = detectedClient === 'VTAL' ? diffVtal?.atualizadas.length || 0 : diffVivo?.atualizadas.length || 0;
+  const inalteradasCount = detectedClient === 'VTAL' ? diffVtal?.inalteradas || 0 : diffVivo?.inalteradas || 0;
   const removidasCount = detectedClient === 'VTAL' ? diffVtal?.removidas.length || 0 : diffVivo?.removidas.length || 0;
 
   const filteredNovas = (
@@ -431,8 +419,8 @@ export const ImportacaoPadrao: React.FC = () => {
                 </span>
                 <h4 className="text-base font-extrabold">
                   {detectedClient === 'VIVO'
-                    ? `Base VIVO OBRAS — ${novasCount + atualizadasCount} registros no arquivo`
-                    : `Base V.TAL OBRAS — ${novasCount + atualizadasCount} registros no arquivo`}
+                    ? `Base VIVO OBRAS — ${novasCount + atualizadasCount + inalteradasCount} registros no arquivo`
+                    : `Base V.TAL OBRAS — ${novasCount + atualizadasCount + inalteradasCount} registros no arquivo`}
                 </h4>
               </div>
             </div>
@@ -682,8 +670,8 @@ export const ImportacaoPadrao: React.FC = () => {
             </button>
           </div>
 
-          {/* 3 Metric Cards */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          {/* 4 Metric Cards: Novas, Alteradas, Inalteradas e Removidas */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             {/* Novas */}
             <div
               onClick={() => setActivePreviewTab('novas')}
@@ -696,7 +684,7 @@ export const ImportacaoPadrao: React.FC = () => {
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold text-emerald-800 flex items-center space-x-1.5">
                   <Plus className="w-4 h-4 text-emerald-600" />
-                  <span>Obras Novas (Inserção)</span>
+                  <span>Obras Novas</span>
                 </span>
                 <span className="text-lg font-extrabold text-emerald-700">
                   {novasCount}
@@ -707,7 +695,7 @@ export const ImportacaoPadrao: React.FC = () => {
               </p>
             </div>
 
-            {/* Atualizadas */}
+            {/* Alteradas */}
             <div
               onClick={() => setActivePreviewTab('atualizadas')}
               className={`p-4 rounded-xl border cursor-pointer transition-all ${
@@ -719,14 +707,30 @@ export const ImportacaoPadrao: React.FC = () => {
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold text-blue-800 flex items-center space-x-1.5">
                   <RefreshCw className="w-4 h-4 text-blue-600" />
-                  <span>Obras Atualizadas</span>
+                  <span>Obras Alteradas</span>
                 </span>
                 <span className="text-lg font-extrabold text-blue-700">
                   {atualizadasCount}
                 </span>
               </div>
               <p className="text-[11px] text-blue-600 mt-1">
-                Atualização exclusiva do Bloco 1. O Bloco 2 será mantido intacto.
+                Somente registros com mudança no Bloco 1. O Bloco 2 permanece intacto.
+              </p>
+            </div>
+
+            {/* Inalteradas */}
+            <div className="p-4 rounded-xl border bg-slate-50 border-slate-200">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-slate-700 flex items-center space-x-1.5">
+                  <CheckCircle2 className="w-4 h-4 text-slate-500" />
+                  <span>Obras Inalteradas</span>
+                </span>
+                <span className="text-lg font-extrabold text-slate-700">
+                  {inalteradasCount}
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-500 mt-1">
+                Sem alteração no Bloco 1 — não serão regravadas no banco.
               </p>
             </div>
 
@@ -742,7 +746,7 @@ export const ImportacaoPadrao: React.FC = () => {
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold text-red-800 flex items-center space-x-1.5">
                   <Trash2 className="w-4 h-4 text-red-600" />
-                  <span>Obras Removidas (Exclusão)</span>
+                  <span>Obras Removidas</span>
                 </span>
                 <span className="text-lg font-extrabold text-red-700">
                   {removidasCount}
@@ -935,6 +939,26 @@ export const ImportacaoPadrao: React.FC = () => {
             </p>
           </div>
 
+          {/* Resumo da Importação: Novas, Alteradas, Inalteradas e Removidas */}
+          <div className="max-w-2xl mx-auto grid grid-cols-2 sm:grid-cols-4 gap-3 text-left">
+            <div className="bg-emerald-50 p-3 rounded-xl border border-emerald-200">
+              <span className="text-[10px] font-bold text-emerald-700 uppercase block">Novas</span>
+              <span className="text-base font-extrabold text-emerald-800">{novasCount}</span>
+            </div>
+            <div className="bg-blue-50 p-3 rounded-xl border border-blue-200">
+              <span className="text-[10px] font-bold text-blue-700 uppercase block">Alteradas</span>
+              <span className="text-base font-extrabold text-blue-800">{atualizadasCount}</span>
+            </div>
+            <div className="bg-slate-50 p-3 rounded-xl border border-slate-200">
+              <span className="text-[10px] font-bold text-slate-600 uppercase block">Inalteradas</span>
+              <span className="text-base font-extrabold text-slate-800">{inalteradasCount}</span>
+            </div>
+            <div className="bg-red-50 p-3 rounded-xl border border-red-200">
+              <span className="text-[10px] font-bold text-red-700 uppercase block">Removidas</span>
+              <span className="text-base font-extrabold text-red-800">{removidasCount}</span>
+            </div>
+          </div>
+
           {/* 1c) Conferência pós-gravação para VIVO: linhas na planilha | gravadas | ignoradas | no banco */}
           {detectedClient === 'VIVO' && (
             <div className="space-y-4 max-w-2xl mx-auto text-left">
@@ -946,13 +970,13 @@ export const ImportacaoPadrao: React.FC = () => {
                   <div className="bg-white p-3 rounded-lg border border-slate-200">
                     <span className="text-[10px] font-bold text-slate-500 uppercase block">Linhas na Planilha</span>
                     <span className="text-base font-extrabold text-slate-900">
-                      {preImportReportVivo?.totalLinhasLidas ?? (diffVivo ? diffVivo.novas.length + diffVivo.atualizadas.length : 0)}
+                      {preImportReportVivo?.totalLinhasLidas ?? (novasCount + atualizadasCount + inalteradasCount)}
                     </span>
                   </div>
                   <div className="bg-white p-3 rounded-lg border border-emerald-200">
                     <span className="text-[10px] font-bold text-emerald-700 uppercase block">Gravadas</span>
                     <span className="text-base font-extrabold text-emerald-800">
-                      {execResultVivo?.totalGravadas ?? (diffVivo ? diffVivo.novas.length + diffVivo.atualizadas.length : 0)}
+                      {execResultVivo?.totalGravadas ?? (novasCount + atualizadasCount)}
                     </span>
                   </div>
                   <div className="bg-white p-3 rounded-lg border border-amber-200">
@@ -964,7 +988,7 @@ export const ImportacaoPadrao: React.FC = () => {
                   <div className="bg-white p-3 rounded-lg border border-blue-200">
                     <span className="text-[10px] font-bold text-blue-700 uppercase block">No Banco (Total)</span>
                     <span className="text-base font-extrabold text-blue-900">
-                      {execResultVivo?.totalNoBanco ?? (diffVivo ? diffVivo.novas.length + diffVivo.atualizadas.length : '—')}
+                      {execResultVivo?.totalNoBanco ?? (novasCount + atualizadasCount + inalteradasCount)}
                     </span>
                   </div>
                 </div>
@@ -980,7 +1004,7 @@ export const ImportacaoPadrao: React.FC = () => {
                         Alerta de Divergência na Contagem do Banco de Dados
                       </h5>
                       <p className="text-[11px] text-rose-800 mt-0.5">
-                        A contagem no servidor ({execResultVivo.totalNoBanco}) divergiu da quantidade de IDs únicos gravados ({execResultVivo.totalGravadas}). Diferença de {execResultVivo.divergenciaCount} registro(s).
+                        A contagem no servidor ({execResultVivo.totalNoBanco}) divergiu da quantidade esperada ({novasCount + atualizadasCount + inalteradasCount}). Diferença de {execResultVivo.divergenciaCount} registro(s).
                       </p>
                     </div>
                   </div>

@@ -44,11 +44,13 @@ export const Header: React.FC<HeaderProps> = ({
   const { profile, user, logout, isAdmin } = useAuth();
   const { registros, registrosVivo, loadingRegistros, loadingRegistrosVivo, refreshRegistros, refreshRegistrosVivo, isRealtimeConnected, realtimeStatus, lastSyncTimestamp } = useData();
 
-  // Presença online em tempo real (Firestore event-based, exclusivo ADM)
+  const [isOnlineIndicatorOpen, setIsOnlineIndicatorOpen] = React.useState(false);
+
+  // Presença online em tempo real (Firestore event-based, exclusivo ADM — listener só ativo com indicador aberto)
   const {
     onlineCount,
     onlineUsers,
-  } = useOnlinePresence({ user, profile, isAdmin });
+  } = useOnlinePresence({ user, profile, isAdmin, listenEnabled: isOnlineIndicatorOpen });
 
   // User initials (e.g., "CA" from Caio or email)
   const userInitials = React.useMemo(() => {
@@ -209,6 +211,7 @@ export const Header: React.FC<HeaderProps> = ({
             <OnlineUsersIndicator
               onlineCount={onlineCount}
               onlineUsers={onlineUsers}
+              onOpenChange={setIsOnlineIndicatorOpen}
             />
           )}
 

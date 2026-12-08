@@ -57,7 +57,9 @@ export interface ImportMetadata {
   usuario?: string;
   novas?: number;
   atualizadas?: number;
+  inalteradas?: number;
   removidas?: number;
+  removedIds?: string[];
 }
 
 export type HistoricoOrigem = 'manual' | 'massiva';

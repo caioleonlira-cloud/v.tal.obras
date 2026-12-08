@@ -5,6 +5,8 @@ import {
   setDoc,
   deleteDoc,
   onSnapshot,
+  query,
+  where,
 } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { UserProfile } from '../types';
@@ -30,6 +32,7 @@ interface UseOnlinePresenceProps {
   user: PresenceUserLike | null;
   profile: UserProfile | null;
   isAdmin: boolean;
+  listenEnabled?: boolean;
 }
 
 interface RawSessionItem {
@@ -39,9 +42,10 @@ interface RawSessionItem {
 }
 
 // Configurações de batimento cardíaco (Heartbeat) e expiração de presença
-const HEARTBEAT_INTERVAL_MS = 25 * 1000; // Envia sinal a cada 25 segundos
-const PRESENCE_TIMEOUT_MS = 70 * 1000;    // Offline se sem sinal há mais de 70 segundos (tolerância para abas em background)
-const STALE_CLEANUP_MS = 120 * 1000;      // Remove do Firestore documentos sem sinal há mais de 2 minutos
+const HEARTBEAT_INTERVAL_MS = 90 * 1000;  // Envia sinal a cada 90 segundos (somente com aba visível)
+const PRESENCE_TIMEOUT_MS = 200 * 1000;   // Offline se sem sinal há mais de 200 segundos
+const STALE_CLEANUP_MS = 300 * 1000;      // Remove do Firestore documentos sem sinal há mais de 5 minutos
+const ADM_QUERY_WINDOW_MS = 5 * 60 * 1000; // Janela de 5 minutos para consulta de sessões ativas
 
 function getTabSessionId(): string {
   try {
@@ -56,14 +60,19 @@ function getTabSessionId(): string {
   }
 }
 
-export function useOnlinePresence({ user, profile, isAdmin }: UseOnlinePresenceProps) {
+export function useOnlinePresence({
+  user,
+  profile,
+  isAdmin,
+  listenEnabled = false,
+}: UseOnlinePresenceProps) {
   const [onlineUsers, setOnlineUsers] = useState<OnlineUserInfo[]>([]);
   const tabSessionId = useRef(getTabSessionId()).current;
   const lastHeartbeatTimeRef = useRef<number>(Date.now());
   const rawSessionsRef = useRef<RawSessionItem[]>([]);
 
   // 1. Registro e Heartbeat contínuo para QUALQUER usuário logado
-  // Mantém 'lastSeen' atualizado no Firestore enquanto a aba estiver aberta.
+  // Mantém 'lastSeen' atualizado no Firestore enquanto a aba estiver visível.
   useEffect(() => {
     if (!user || !user.uid) {
       setOnlineUsers([]);
@@ -88,17 +97,24 @@ export function useOnlinePresence({ user, profile, isAdmin }: UseOnlinePresenceP
     };
 
     // Registro inicial de entrada na aba
-    setDoc(sessionDocRef, sessionPayload, { merge: true }).catch((err) => {
-      console.warn('Erro ao registrar sessão no Firestore:', err?.message);
-    });
+    if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+      lastHeartbeatTimeRef.current = now;
+      setDoc(sessionDocRef, sessionPayload, { merge: true }).catch((err) => {
+        console.warn('Erro ao registrar sessão no Firestore:', err?.message);
+      });
+    }
 
-    // Função de batimento cardíaco (Heartbeat)
+    // Função de batimento cardíaco (Heartbeat) — não envia se a aba não estiver visível
     const sendHeartbeat = () => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+        return;
+      }
       const currentNow = Date.now();
       lastHeartbeatTimeRef.current = currentNow;
       setDoc(
         sessionDocRef,
         {
+          ...sessionPayload,
           lastSeen: currentNow,
           updatedAt: new Date().toISOString(),
         },
@@ -106,23 +122,15 @@ export function useOnlinePresence({ user, profile, isAdmin }: UseOnlinePresenceP
       ).catch(() => {});
     };
 
-    // Intervalo contínuo de Heartbeat (25s)
+    // Intervalo contínuo de Heartbeat (90s)
     const heartbeatTimer = setInterval(sendHeartbeat, HEARTBEAT_INTERVAL_MS);
 
-    // Heartbeat sob demanda por atividade do usuário (com throttling de 15s)
-    const handleUserActivity = () => {
-      if (Date.now() - lastHeartbeatTimeRef.current > 15000) {
-        sendHeartbeat();
-      }
-    };
-
-    window.addEventListener('pointerdown', handleUserActivity, { passive: true });
-    window.addEventListener('keydown', handleUserActivity, { passive: true });
-
-    // Se a aba voltar a ficar visível após ficar em background, envia heartbeat imediato
+    // Se a aba voltar a ficar visível após ficar em background, envia heartbeat
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
-        handleUserActivity();
+        if (Date.now() - lastHeartbeatTimeRef.current > 15000) {
+          sendHeartbeat();
+        }
       }
     };
     document.addEventListener('visibilitychange', handleVisibilityChange);
@@ -158,8 +166,6 @@ export function useOnlinePresence({ user, profile, isAdmin }: UseOnlinePresenceP
 
     return () => {
       clearInterval(heartbeatTimer);
-      window.removeEventListener('pointerdown', handleUserActivity);
-      window.removeEventListener('keydown', handleUserActivity);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('beforeunload', handleUnload);
       window.removeEventListener('pagehide', handleUnload);
@@ -200,7 +206,7 @@ export function useOnlinePresence({ user, profile, isAdmin }: UseOnlinePresenceP
           (sessionDate && sessionDate !== todayLocalDate);
 
         if (isExpired) {
-          // Se já está morto há mais de 2 minutos ou é de dia anterior, remove do Firestore
+          // Se já está morto há mais de 5 minutos ou é de dia anterior, remove do Firestore
           if (ageMs > STALE_CLEANUP_MS || (sessionDate && sessionDate !== todayLocalDate)) {
             staleRefs.push(ref);
           }
@@ -259,18 +265,20 @@ export function useOnlinePresence({ user, profile, isAdmin }: UseOnlinePresenceP
     [user, profile]
   );
 
-  // 2. Inscrição em tempo real e Ticker de expiração (EXCLUSIVO ADM)
+  // 2. Inscrição em tempo real e Ticker de expiração (EXCLUSIVO ADM, somente enquanto o indicador estiver aberto)
   useEffect(() => {
-    if (!isAdmin || !user) {
-      setOnlineUsers([]);
+    if (!isAdmin || !user || !listenEnabled) {
+      rawSessionsRef.current = [];
       return;
     }
 
     const sessionsCol = collection(db, 'online_sessions');
+    const cutoff = Date.now() - ADM_QUERY_WINDOW_MS;
+    const activeSessionsQuery = query(sessionsCol, where('lastSeen', '>', cutoff));
 
-    // Escuta alterações na coleção
+    // Escuta apenas sessões recentes (lastSeen > agora - 5 min)
     const unsubscribe = onSnapshot(
-      sessionsCol,
+      activeSessionsQuery,
       (snapshot) => {
         const rawList: RawSessionItem[] = [];
         snapshot.forEach((docSnap) => {
@@ -310,7 +318,7 @@ export function useOnlinePresence({ user, profile, isAdmin }: UseOnlinePresenceP
       unsubscribe();
       clearInterval(tickerInterval);
     };
-  }, [isAdmin, user, computeActiveUsers]);
+  }, [isAdmin, user, listenEnabled, computeActiveUsers]);
 
   const onlineCount = onlineUsers.length;
 

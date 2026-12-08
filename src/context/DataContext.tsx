@@ -3,6 +3,7 @@ import {
   collection,
   doc,
   getDocs,
+  getDocsFromCache,
   getDoc,
   setDoc,
   updateDoc,
@@ -64,6 +65,7 @@ import {
   validarColunasSegmentadasVivo,
   detectCSVClient,
   DATE_COLUMNS,
+  VIVO_DATE_COLUMNS,
   normalizeDateValue,
 } from '../utils/excel';
 
@@ -76,6 +78,7 @@ export interface ImportPadraoDiff {
     novoBloco1: RegistroBloco1;
     bloco2Existente: RegistroBloco2;
   }[];
+  inalteradas: number;
 }
 
 export interface ImportPadraoVivoDiff {
@@ -87,6 +90,7 @@ export interface ImportPadraoVivoDiff {
     novoBloco1: RegistroVivoBloco1;
     bloco2Existente: RegistroVivoBloco2;
   }[];
+  inalteradas: number;
 }
 
 interface ImportMassivaResult {
@@ -248,7 +252,7 @@ function normalizeFieldValueForDiff(val: any, colName: string): string {
   if (val === undefined || val === null) return '';
   const str = String(val).trim();
   if (!str) return '';
-  if (DATE_COLUMNS.has(colName)) {
+  if (DATE_COLUMNS.has(colName) || VIVO_DATE_COLUMNS.has(colName)) {
     try {
       return normalizeDateValue(str, colName, false) || str;
     } catch {
@@ -256,6 +260,22 @@ function normalizeFieldValueForDiff(val: any, colName: string): string {
     }
   }
   return str;
+}
+
+function hasBloco1Changed<T extends Record<string, any>>(
+  existente: Partial<T>,
+  novo: T,
+  keys: readonly (keyof T)[]
+): boolean {
+  for (const key of keys) {
+    const colName = String(key);
+    const oldNorm = normalizeFieldValueForDiff(existente[key], colName);
+    const newNorm = normalizeFieldValueForDiff(novo[key], colName);
+    if (oldNorm !== newNorm) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function formatFieldValueForLog(val: any): string {
@@ -332,8 +352,20 @@ function saveLocalRegistros(list: Registro[]) {
       const validOnly = list.filter((r) => r && isValidDC(r.DC));
       localStorage.setItem(LOCAL_STORAGE_REGISTROS_KEY, JSON.stringify(validOnly));
     }
-  } catch (e) {
-    console.warn('Erro ao salvar no cache local:', e);
+  } catch (e: any) {
+    const isQuota =
+      e?.name === 'QuotaExceededError' ||
+      e?.code === 22 ||
+      e?.code === 1014 ||
+      String(e?.message || '').toLowerCase().includes('quota');
+    if (isQuota) {
+      console.warn(
+        '[V.TAL Cache] Cota do localStorage excedida ao salvar registros. O app usará o cache persistente do Firestore (IndexedDB) como fallback.',
+        e
+      );
+    } else {
+      console.warn('[V.TAL Cache] Erro ao salvar registros no localStorage:', e);
+    }
   }
 }
 
@@ -470,6 +502,10 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   // --- VIVO State ---
   const [registrosVivo, setRegistrosVivo] = useState<RegistroVivo[]>([]);
+  const registrosVivoRef = useRef<RegistroVivo[]>([]);
+  useEffect(() => {
+    registrosVivoRef.current = registrosVivo;
+  }, [registrosVivo]);
   const [loadingRegistrosVivo, setLoadingRegistrosVivo] = useState<boolean>(true);
   const [segmentacoesVivo, setSegmentacoesVivo] = useState<Record<SegmentacaoVivoKey, string[]>>(DEFAULT_VIVO_SEGMENTATIONS);
   const [loadingSegmentacoesVivo, setLoadingSegmentacoesVivo] = useState<boolean>(false);
@@ -553,14 +589,39 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     let isCancelled = false;
 
     // 1.2 Smart Initial Load:
-    // If local cache exists, fetch only documents changed recently (saving thousands of reads)
-    // If cache is empty, fetch the full collection once to populate IndexedDB and state
+    // If localStorage cache exists, use it; otherwise try Firestore persistent cache (getDocsFromCache)
+    // before falling back to a full server getDocs(regCol).
     const initSync = async () => {
       try {
+        let baseRecords: Registro[] = hasLocalData ? cached : [];
+
+        if (!hasLocalData) {
+          try {
+            const cacheSnap = await getDocsFromCache(regCol);
+            if (!isCancelled && !cacheSnap.empty) {
+              const cachedFromDb: Registro[] = [];
+              cacheSnap.forEach((docSnap) => {
+                const docData = normalizeRegistroData(docSnap.data(), docSnap.id);
+                if (isValidDC(docData.DC)) {
+                  cachedFromDb.push(docData);
+                }
+              });
+              if (cachedFromDb.length > 0) {
+                baseRecords = cachedFromDb;
+                hasLocalData = true;
+                setRegistros(cachedFromDb);
+                setLoadingRegistros(false);
+              }
+            }
+          } catch (cacheErr: any) {
+            console.warn('[V.TAL Cache] Falha ao ler getDocsFromCache, seguindo para servidor:', cacheErr?.message);
+          }
+        }
+
         if (hasLocalData) {
-          // Find most recent updatedAt in local cache or fallback to 24h ago
+          // Find most recent updatedAt in local/IndexedDB cache or fallback to 24h ago
           let latestUpdated = '';
-          for (const r of cached) {
+          for (const r of baseRecords) {
             if (r._updatedAt && r._updatedAt > latestUpdated) {
               latestUpdated = r._updatedAt;
             }
@@ -595,7 +656,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
             });
           }
         } else {
-          // Initial bootstrap for clean devices: fetch full collection
+          // Initial bootstrap for clean devices (both localStorage and IndexedDB cache empty): fetch full collection
           const fullSnap = await getDocs(regCol);
           if (!isCancelled) {
             const list: Registro[] = [];
@@ -1083,17 +1144,32 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       metaDocRef,
       (snap) => {
         if (snap.exists()) {
-          const data = snap.data() as ImportMetadata;
+          const data = snap.data() as ImportMetadata & { importVersion?: string };
           setLastImportInfoVivo(data);
-          if (data.dataHora) {
+          const incomingVersion = data.importVersion || data.dataHora || '';
+          if (incomingVersion) {
             if (
               lastImportTimestampVivoRef.current &&
-              lastImportTimestampVivoRef.current !== data.dataHora &&
-              vivoSubscribersCountRef.current > 0
+              lastImportTimestampVivoRef.current !== incomingVersion
             ) {
-              refreshRegistrosVivo();
+              // Outra sessão executou importação VIVO: remove os removedIds do estado local
+              // sem reler a coleção inteira (novos/alterados chegam pelo liveQuery da sessão)
+              const removedIds = Array.isArray(data.removedIds) ? data.removedIds : [];
+              if (removedIds.length > 0) {
+                const removedSet = new Set(removedIds);
+                setRegistrosVivo((prev) =>
+                  prev.filter((r) => {
+                    const docId = r._id || getSafeVivoDocId(r.ID);
+                    return !removedSet.has(docId);
+                  })
+                );
+              }
+              try {
+                localStorage.setItem('vivo_loaded_import_version', incomingVersion);
+                localStorage.setItem('vivo_last_sync_timestamp', new Date().toISOString());
+              } catch {}
             }
-            lastImportTimestampVivoRef.current = data.dataHora;
+            lastImportTimestampVivoRef.current = incomingVersion;
           }
         }
       },
@@ -1433,6 +1509,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       novoBloco1: RegistroBloco1;
       bloco2Existente: RegistroBloco2;
     }[] = [];
+    let inalteradas = 0;
 
     const planDcsEncontradas = new Set<string>();
 
@@ -1476,6 +1553,12 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       if (dcMapAtual.has(dcUpper)) {
         const existente = dcMapAtual.get(dcUpper)!;
+        // Só inclui para gravação se algum campo do Bloco 1 realmente mudou
+        if (!hasBloco1Changed(existente, bloco1, BLOCO_1_KEYS)) {
+          inalteradas += 1;
+          return;
+        }
+
         // Bloco 2 is carefully preserved
         const bloco2: RegistroBloco2 = {
           'Status Informe (Campo)': existente['Status Informe (Campo)'] || '',
@@ -1522,6 +1605,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       novas,
       removidas,
       atualizadas,
+      inalteradas,
     };
   };
 
@@ -1600,11 +1684,12 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const metaInfo: ImportMetadata = {
       dataHora: now.toISOString(),
       dataHoraFormatada: formattedDate,
-      totalRegistros: diff.novas.length + diff.atualizadas.length,
+      totalRegistros: diff.novas.length + diff.atualizadas.length + (diff.inalteradas || 0),
       tipo: 'padrao',
       usuario: user?.email || 'Administrador',
       novas: diff.novas.length,
       atualizadas: diff.atualizadas.length,
+      inalteradas: diff.inalteradas || 0,
       removidas: diff.removidas.length,
     };
     setLastImportInfo(metaInfo);
@@ -2397,13 +2482,15 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const vivoCol = collection(db, 'registros_vivo');
 
     try {
-      // 1. Obter versão no servidor (importVersion gravado em metadata_vivo/importInfo)
+      // 1. Obter versão e exclusões no servidor (metadata_vivo/importInfo)
       let serverVersion = '';
+      let serverRemovedIds: string[] = [];
       try {
         const metaDoc = await getDoc(doc(db, 'metadata_vivo', 'importInfo'));
         if (metaDoc.exists()) {
           const mData = metaDoc.data() as any;
           serverVersion = mData.importVersion || mData.dataHora || '';
+          serverRemovedIds = Array.isArray(mData.removedIds) ? mData.removedIds : [];
           setLastImportInfoVivo(mData);
         }
       } catch (e) {
@@ -2412,10 +2499,30 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       const localVersion = typeof window !== 'undefined' ? localStorage.getItem('vivo_loaded_import_version') : null;
       const lastSync = typeof window !== 'undefined' ? localStorage.getItem('vivo_last_sync_timestamp') : null;
+      const lastSyncMs = lastSync ? new Date(lastSync).getTime() : NaN;
+      const hasValidLastSync = Number.isFinite(lastSyncMs);
 
-      // 2. Se a versão do servidor for diferente da carregada, ou sem sincronização prévia:
-      // descarta cache local e faz carga completa uma única vez (remove apagados e garante paridade)
-      if (!localVersion || !serverVersion || localVersion !== serverVersion || !lastSync) {
+      const hydrateFromCache = async (): Promise<RegistroVivo[]> => {
+        if (registrosVivoRef.current.length > 0) {
+          return registrosVivoRef.current;
+        }
+        try {
+          const cacheSnap = await getDocsFromCache(vivoCol);
+          const cachedList: RegistroVivo[] = [];
+          cacheSnap.forEach((d) => {
+            const docData = normalizeRegistroVivoData(d.data(), d.id);
+            if (isValidVivoID(docData.ID)) {
+              cachedList.push(docData);
+            }
+          });
+          return cachedList;
+        } catch (cacheErr: any) {
+          console.warn('Aviso ao ler cache persistente VIVO (getDocsFromCache):', cacheErr?.message);
+          return [];
+        }
+      };
+
+      const loadFullFromServer = async () => {
         const fullSnap = await getDocs(vivoCol);
         let list: RegistroVivo[] = [];
         fullSnap.forEach((docSnap) => {
@@ -2425,7 +2532,8 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           }
         });
 
-        // Checagem de contagem com getCountFromServer (ao carregar, comparar quantidade local com o servidor)
+        // Checagem de contagem com getCountFromServer apenas quando o cache estava vazio;
+        // se divergir, faz a recarga completa uma única vez.
         if (!hasCheckedVivoCountRef.current) {
           hasCheckedVivoCountRef.current = true;
           try {
@@ -2457,64 +2565,70 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
         // Aplicar o resultado ao estado uma única vez ao fim da carga
         setRegistrosVivo(list);
+      };
+
+      // 2. Se não há sincronização prévia, faz carga completa inicial uma única vez
+      if (!hasValidLastSync) {
+        await loadFullFromServer();
       } else {
-        // Versão idêntica: leitura incremental com '>=', usando margem de segurança de 5 minutos
-        const lastSyncDate = new Date(lastSync);
-        const cutoff = new Date(lastSyncDate.getTime() - 5 * 60 * 1000).toISOString();
-        const deltaQuery = query(vivoCol, where('_updatedAt', '>=', cutoff));
-        const deltaSnap = await getDocs(deltaQuery);
+        // Hidrata a partir da memória ou do cache persistente do Firestore (sem getDocs no servidor)
+        const cachedList = await hydrateFromCache();
 
-        // Se o estado inicial em memória estiver vazio, carrega a base persistente
-        let currentList = registrosVivo;
-        if (currentList.length === 0) {
-          const snap = await getDocs(vivoCol);
-          const list: RegistroVivo[] = [];
-          snap.forEach((d) => {
-            const docData = normalizeRegistroVivoData(d.data(), d.id);
-            if (isValidVivoID(docData.ID)) list.push(docData);
-          });
-          currentList = list;
-        }
-
-        const docMap = new Map<string, RegistroVivo>();
-        currentList.forEach((r) => {
-          if (isValidVivoID(r.ID)) {
-            docMap.set(r._id || getSafeVivoDocId(r.ID), r);
-          }
-        });
-
-        deltaSnap.forEach((docSnap) => {
-          const docData = normalizeRegistroVivoData(docSnap.data(), docSnap.id);
-          if (isValidVivoID(docData.ID)) {
-            docMap.set(docSnap.id, docData);
-          }
-        });
-
-        let finalList = Array.from(docMap.values());
-
-        // Checagem de contagem: se divergir, faz recarga completa automática uma vez só
-        if (!hasCheckedVivoCountRef.current) {
-          hasCheckedVivoCountRef.current = true;
-          try {
-            const countSnap = await getCountFromServer(vivoCol);
-            const serverCount = countSnap.data().count;
-            if (serverCount !== finalList.length) {
-              const fullSnap = await getDocs(vivoCol);
-              finalList = [];
-              fullSnap.forEach((d) => {
-                const docData = normalizeRegistroVivoData(d.data(), d.id);
-                if (isValidVivoID(docData.ID)) finalList.push(docData);
-              });
+        if (cachedList.length === 0) {
+          // Cache persistente veio vazio: faz carga completa no servidor + conferência getCountFromServer
+          await loadFullFromServer();
+        } else {
+          const docMap = new Map<string, RegistroVivo>();
+          cachedList.forEach((r) => {
+            if (isValidVivoID(r.ID)) {
+              docMap.set(r._id || getSafeVivoDocId(r.ID), r);
             }
-          } catch (e) {}
+          });
+
+          const versionChanged = Boolean(serverVersion && localVersion !== serverVersion);
+
+          if (versionChanged) {
+            // Versão mudou: não faz carga completa; remove removedIds e aplica delta (_updatedAt > cutoff)
+            serverRemovedIds.forEach((removedId) => {
+              docMap.delete(removedId);
+            });
+            const cutoff = new Date(lastSyncMs - 5 * 60 * 1000).toISOString();
+            const deltaQuery = query(vivoCol, where('_updatedAt', '>', cutoff));
+            const deltaSnap = await getDocs(deltaQuery);
+            deltaSnap.forEach((docSnap) => {
+              const docData = normalizeRegistroVivoData(docSnap.data(), docSnap.id);
+              if (isValidVivoID(docData.ID)) {
+                docMap.set(docSnap.id, docData);
+              }
+            });
+            try {
+              localStorage.setItem('vivo_loaded_import_version', serverVersion);
+            } catch {}
+          } else {
+            // Versão idêntica: aplica apenas a query delta (_updatedAt >= cutoff, margem de 5 min)
+            const cutoff = new Date(lastSyncMs - 5 * 60 * 1000).toISOString();
+            const deltaQuery = query(vivoCol, where('_updatedAt', '>=', cutoff));
+            const deltaSnap = await getDocs(deltaQuery);
+            deltaSnap.forEach((docSnap) => {
+              const docData = normalizeRegistroVivoData(docSnap.data(), docSnap.id);
+              if (isValidVivoID(docData.ID)) {
+                docMap.set(docSnap.id, docData);
+              }
+            });
+            if (serverVersion && !localVersion) {
+              try {
+                localStorage.setItem('vivo_loaded_import_version', serverVersion);
+              } catch {}
+            }
+          }
+
+          try {
+            localStorage.setItem('vivo_last_sync_timestamp', new Date().toISOString());
+          } catch {}
+
+          // Aplicar o resultado ao estado uma única vez ao fim da carga
+          setRegistrosVivo(Array.from(docMap.values()));
         }
-
-        try {
-          localStorage.setItem('vivo_last_sync_timestamp', new Date().toISOString());
-        } catch {}
-
-        // Aplicar o resultado ao estado uma única vez ao fim da carga
-        setRegistrosVivo(finalList);
       }
     } catch (err: any) {
       console.warn('Erro na carga inicial VIVO:', err?.message);
@@ -2826,6 +2940,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       novoBloco1: RegistroVivoBloco1;
       bloco2Existente: RegistroVivoBloco2;
     }[] = [];
+    let inalteradas = 0;
 
     const planIdsEncontrados = new Set<string>();
 
@@ -2880,6 +2995,12 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       if (idMapAtual.has(idUpper)) {
         const existente = idMapAtual.get(idUpper)!;
+        // Só inclui para gravação se algum campo do Bloco 1 realmente mudou
+        if (!hasBloco1Changed(existente, bloco1, VIVO_BLOCO_1_KEYS)) {
+          inalteradas += 1;
+          return;
+        }
+
         const bloco2: RegistroVivoBloco2 = {
           'STATUS IMPL': existente['STATUS IMPL'] || '',
           'PENDENCIA': existente['PENDENCIA'] || '',
@@ -2918,6 +3039,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       novas,
       removidas,
       atualizadas,
+      inalteradas,
     };
   };
 
@@ -2976,15 +3098,19 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       });
     });
 
+    const removedIds: string[] = [];
     diff.removidas.forEach((r) => {
       const docId = r._id || getSafeVivoDocId(r.ID);
+      removedIds.push(docId);
       ops.push({
         type: 'delete',
         docId,
       });
     });
 
-    let totalNoBanco = diff.novas.length + diff.atualizadas.length;
+    const expectedTotalNoBanco =
+      diff.novas.length + diff.atualizadas.length + (diff.inalteradas || 0);
+    let totalNoBanco = expectedTotalNoBanco;
     const missingIds: string[] = [];
 
     if (isFirebaseConfigured) {
@@ -3005,17 +3131,19 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         onProgress?.(pct, `Gravando registros VIVO no banco (${completedOps} de ${totalOps})...`);
       }
 
-      // Grava metadata_vivo/importInfo com importVersion
-      const metaPayload: ImportMetadata & { importVersion: string } = {
+      // Grava metadata_vivo/importInfo com importVersion e removedIds (para sync delta nos clientes)
+      const metaPayload: ImportMetadata & { importVersion: string; removedIds: string[] } = {
         dataHora: agoraIso,
         dataHoraFormatada: new Date().toLocaleString('pt-BR'),
         importVersion: agoraIso,
-        totalRegistros: diff.novas.length + diff.atualizadas.length,
+        totalRegistros: expectedTotalNoBanco,
         tipo: 'padrao',
         usuario: currentUserEmail,
         novas: diff.novas.length,
         atualizadas: diff.atualizadas.length,
+        inalteradas: diff.inalteradas || 0,
         removidas: diff.removidas.length,
+        removedIds,
       };
       await setDoc(doc(db, 'metadata_vivo', 'importInfo'), metaPayload);
       setLastImportInfoVivo(metaPayload as any);
@@ -3026,12 +3154,11 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       } catch {}
 
       // 1c) Conferência depois de gravar com getCountFromServer
-      const expectedGravados = diff.novas.length + diff.atualizadas.length;
       try {
         const countSnap = await getCountFromServer(vivoCol);
         totalNoBanco = countSnap.data().count;
 
-        if (totalNoBanco !== expectedGravados) {
+        if (totalNoBanco !== expectedTotalNoBanco) {
           onProgress?.(95, 'Conferindo integridade da base gravada no Firestore...');
           const allIdsToVerify = [
             ...diff.novas.map((n) => n.ID),
@@ -3103,7 +3230,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return {
       totalGravadas: diff.novas.length + diff.atualizadas.length,
       totalNoBanco,
-      divergenciaCount: Math.abs(totalNoBanco - (diff.novas.length + diff.atualizadas.length)),
+      divergenciaCount: Math.abs(totalNoBanco - expectedTotalNoBanco),
       missingIds,
     };
   };
