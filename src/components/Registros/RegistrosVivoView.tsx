@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { useData } from '../../context/DataContext';
+import { useUserPreferences } from '../../context/UserPreferencesContext';
 import {
   RegistroVivo,
   VIVO_BLOCO_1_KEYS,
@@ -31,6 +32,7 @@ import {
   Filter,
   ChevronDown,
   EyeOff,
+  RefreshCw,
 } from 'lucide-react';
 
 export interface RegistrosVivoViewProps {
@@ -448,33 +450,20 @@ export const RegistrosVivoView: React.FC<RegistrosVivoViewProps> = ({
   const baseLeituraColumns = useMemo(() => VIVO_BLOCO_1_KEYS.filter((k) => k !== 'ID'), []);
   const equipeEdicaoColumns = useMemo(() => [...VIVO_BLOCO_2_KEYS], []);
 
-  // Hidden columns persistence
-  const userIdentifier = user?.uid || user?.email || profile?.uid || profile?.email || 'default';
-  const [hiddenColumns, setHiddenColumns] = useState<string[]>(() => {
-    try {
-      const raw = localStorage.getItem(`vivo_registros_hidden_cols_${userIdentifier}`);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) return parsed.filter((k) => typeof k === 'string' && k !== 'ID');
-      }
-    } catch {
-      // ignore
-    }
-    return [];
-  });
+  // Hidden columns persistence (Firestore por usuário + cache localStorage)
+  const {
+    hiddenColumnsVivo: hiddenColumns,
+    setHiddenColumnsVivo,
+    preferencesLoaded,
+  } = useUserPreferences();
 
   const hiddenColumnsSet = useMemo(() => new Set(hiddenColumns), [hiddenColumns]);
 
   const updateHiddenColumns = useCallback(
     (newHidden: string[]) => {
-      setHiddenColumns(newHidden);
-      try {
-        localStorage.setItem(`vivo_registros_hidden_cols_${userIdentifier}`, JSON.stringify(newHidden));
-      } catch {
-        // ignore
-      }
+      setHiddenColumnsVivo(newHidden);
     },
-    [userIdentifier]
+    [setHiddenColumnsVivo]
   );
 
   const visibleBaseColumns = useMemo(() => {
@@ -497,17 +486,11 @@ export const RegistrosVivoView: React.FC<RegistrosVivoViewProps> = ({
 
   const handleToggleColumn = useCallback(
     (colKey: string) => {
-      setHiddenColumns((prev) => {
-        const updated = prev.includes(colKey) ? prev.filter((k) => k !== colKey) : [...prev, colKey];
-        try {
-          localStorage.setItem(`vivo_registros_hidden_cols_${userIdentifier}`, JSON.stringify(updated));
-        } catch {
-          // ignore
-        }
-        return updated;
-      });
+      setHiddenColumnsVivo((prev) =>
+        prev.includes(colKey) ? prev.filter((k) => k !== colKey) : [...prev, colKey]
+      );
     },
-    [userIdentifier]
+    [setHiddenColumnsVivo]
   );
 
   const isBaseGroupHidden = useMemo(
@@ -531,44 +514,28 @@ export const RegistrosVivoView: React.FC<RegistrosVivoViewProps> = ({
   );
 
   const handleToggleBaseGroup = useCallback(() => {
-    setHiddenColumns((prev) => {
+    setHiddenColumnsVivo((prev) => {
       const allBaseHidden = baseColumnsForDropdown.every((c) => prev.includes(c));
       const baseSet = new Set<string>(baseColumnsForDropdown);
-      let updated: string[];
       if (allBaseHidden) {
-        updated = prev.filter((c) => !baseSet.has(c));
-      } else {
-        const nonBase = prev.filter((c) => !baseSet.has(c));
-        updated = [...nonBase, ...baseColumnsForDropdown];
+        return prev.filter((c) => !baseSet.has(c));
       }
-      try {
-        localStorage.setItem(`vivo_registros_hidden_cols_${userIdentifier}`, JSON.stringify(updated));
-      } catch {
-        // ignore
-      }
-      return updated;
+      const nonBase = prev.filter((c) => !baseSet.has(c));
+      return [...nonBase, ...baseColumnsForDropdown];
     });
-  }, [baseColumnsForDropdown, userIdentifier]);
+  }, [baseColumnsForDropdown, setHiddenColumnsVivo]);
 
   const handleToggleEquipeGroup = useCallback(() => {
-    setHiddenColumns((prev) => {
+    setHiddenColumnsVivo((prev) => {
       const allEquipeHidden = equipeEdicaoColumns.every((c) => prev.includes(c));
       const eqSet = new Set<string>(equipeEdicaoColumns);
-      let updated: string[];
       if (allEquipeHidden) {
-        updated = prev.filter((c) => !eqSet.has(c));
-      } else {
-        const nonEq = prev.filter((c) => !eqSet.has(c));
-        updated = [...nonEq, ...equipeEdicaoColumns];
+        return prev.filter((c) => !eqSet.has(c));
       }
-      try {
-        localStorage.setItem(`vivo_registros_hidden_cols_${userIdentifier}`, JSON.stringify(updated));
-      } catch {
-        // ignore
-      }
-      return updated;
+      const nonEq = prev.filter((c) => !eqSet.has(c));
+      return [...nonEq, ...equipeEdicaoColumns];
     });
-  }, [equipeEdicaoColumns, userIdentifier]);
+  }, [equipeEdicaoColumns, setHiddenColumnsVivo]);
 
   // Table Height Dynamic Styles based on tableHeightMode (Igual à V.TAL)
   const tableHeightStyles = useMemo(() => {
@@ -1044,6 +1011,12 @@ export const RegistrosVivoView: React.FC<RegistrosVivoViewProps> = ({
           }}
           className="overflow-y-auto overflow-x-auto relative custom-scrollbar transition-all duration-200"
         >
+          {!preferencesLoaded ? (
+            <div className="py-16 flex items-center justify-center space-x-2 text-xs text-slate-500">
+              <RefreshCw className="w-4 h-4 animate-spin text-[#002855]" />
+              <span>Carregando preferências de colunas...</span>
+            </div>
+          ) : (
           <table className="w-full text-left text-xs border-separate border-spacing-0">
             {/* Table Header: Linha Única com Sticky Nativo e var(--fs-table-header) */}
             <thead className="sticky top-0 z-30 select-none bg-[#001e40]">
@@ -1502,6 +1475,7 @@ export const RegistrosVivoView: React.FC<RegistrosVivoViewProps> = ({
               )}
             </tbody>
           </table>
+          )}
         </div>
       </div>
 

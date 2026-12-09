@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { DataProvider, useData } from './context/DataContext';
+import { UserPreferencesProvider } from './context/UserPreferencesContext';
 import { isFirebaseConfigured } from './lib/firebase';
 import { Header, NavTabType } from './components/Header';
 import { LoginScreen } from './components/LoginScreen';
@@ -307,9 +308,11 @@ const MainLayout: React.FC = () => {
 export default function App() {
   return (
     <AuthProvider>
-      <DataProvider>
-        <MainLayout />
-      </DataProvider>
+      <UserPreferencesProvider>
+        <DataProvider>
+          <MainLayout />
+        </DataProvider>
+      </UserPreferencesProvider>
     </AuthProvider>
   );
 }

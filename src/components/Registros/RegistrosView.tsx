@@ -2,6 +2,7 @@ import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react'
 import { createPortal } from 'react-dom';
 import { useAuth } from '../../context/AuthContext';
 import { useData } from '../../context/DataContext';
+import { useUserPreferences } from '../../context/UserPreferencesContext';
 import {
   Registro,
   BLOCO_1_KEYS,
@@ -342,6 +343,33 @@ export const RegistrosView: React.FC<RegistrosViewProps> = ({
     ).trim();
   };
 
+  const normalizeSearchText = (val: unknown): string => {
+    if (val === null || val === undefined) return '';
+    return String(val)
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .trim()
+      .toLowerCase();
+  };
+
+  const getRegistroPedidoRaw = (r: Registro): string => {
+    const raw =
+      r['Pedido'] ??
+      (r as any)['PEDIDO'] ??
+      (r as any)['Nº Pedido'] ??
+      (r as any)['N° Pedido'] ??
+      (r as any)['N Pedido'] ??
+      (r as any)['N PEDIDO'] ??
+      (r as any)['NR PEDIDO'] ??
+      (r as any)['NUM PEDIDO'] ??
+      (r as any)['Numero Pedido'] ??
+      (r as any)['Número Pedido'] ??
+      (r as any)['NUMERO PEDIDO'] ??
+      (r as any)['COD PEDIDO'] ??
+      '';
+    return raw === null || raw === undefined ? '' : String(raw);
+  };
+
   // Helper to test if an item matches search and all other filters (correlated filters)
   const matchesFilterSubset = (item: Registro, excludeKey?: string) => {
     // 0. Strict check: An item MUST have a valid alphanumeric DC to be displayed or considered a valid obra
@@ -349,20 +377,26 @@ export const RegistrosView: React.FC<RegistrosViewProps> = ({
       return false;
     }
 
-    // 1. Search in DC, Descricao or DC Simulação
-    if (searchDC.trim()) {
-      const term = searchDC.toLowerCase().trim();
-      const dcVal = (item.DC || '').toLowerCase();
-      const descVal = (item['Descrição da DC'] || item.Descricao || '').toLowerCase();
-      const simulaVal = (
+    // 1. Search in DC, Descricao, DC Simulação or Pedido (case/accent-insensitive, preserving leading zeros)
+    const term = normalizeSearchText(searchDC);
+    if (term) {
+      const dcVal = normalizeSearchText(item.DC);
+      const descVal = normalizeSearchText((item as any)['Descrição da DC'] || item.Descricao);
+      const simulaVal = normalizeSearchText(
         item['Dc Simulação'] ||
-        (item as any)['DC SIMULAÇÃO'] ||
-        (item as any)['DC Simulação'] ||
-        (item as any)['Dc Simulacao'] ||
-        (item as any)['DC SIMULACAO'] ||
-        ''
-      ).toLowerCase();
-      if (!dcVal.includes(term) && !descVal.includes(term) && !simulaVal.includes(term)) {
+          (item as any)['DC SIMULAÇÃO'] ||
+          (item as any)['DC Simulação'] ||
+          (item as any)['Dc Simulacao'] ||
+          (item as any)['DC SIMULACAO'] ||
+          ''
+      );
+      const pedidoVal = normalizeSearchText(getRegistroPedidoRaw(item));
+      if (
+        !dcVal.includes(term) &&
+        !descVal.includes(term) &&
+        !simulaVal.includes(term) &&
+        !pedidoVal.includes(term)
+      ) {
         return false;
       }
     }
@@ -925,52 +959,18 @@ export const RegistrosView: React.FC<RegistrosViewProps> = ({
   // 2. Team Editable Columns (All Bloco 2)
   const equipeEditableColumns = BLOCO_2_KEYS;
 
-  // Persistência local da visibilidade de colunas (chave por usuário logado)
-  const userIdentifier = user?.uid || user?.email || profile?.uid || profile?.email || 'default';
-
-  const [hiddenColumns, setHiddenColumns] = useState<string[]>(() => {
-    try {
-      const raw = localStorage.getItem(`vtal_registros_hidden_cols_${userIdentifier}`);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) {
-          return parsed.filter((k) => typeof k === 'string' && k !== 'DC');
-        }
-      }
-    } catch {
-      // fallback
-    }
-    return [];
-  });
-
-  // Sincroniza se o usuário logado mudar
-  useEffect(() => {
-    try {
-      const raw = localStorage.getItem(`vtal_registros_hidden_cols_${userIdentifier}`);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) {
-          setHiddenColumns(parsed.filter((k) => typeof k === 'string' && k !== 'DC'));
-        }
-      }
-    } catch {
-      // fallback
-    }
-  }, [userIdentifier]);
+  // Persistência permanente por usuário no Firestore (+ cache localStorage)
+  const {
+    hiddenColumnsVtal: hiddenColumns,
+    setHiddenColumnsVtal,
+    preferencesLoaded,
+  } = useUserPreferences();
 
   const updateHiddenColumns = useCallback(
     (newHidden: string[]) => {
-      setHiddenColumns(newHidden);
-      try {
-        localStorage.setItem(
-          `vtal_registros_hidden_cols_${userIdentifier}`,
-          JSON.stringify(newHidden)
-        );
-      } catch {
-        // ignore
-      }
+      setHiddenColumnsVtal(newHidden);
     },
-    [userIdentifier]
+    [setHiddenColumnsVtal]
   );
 
   const hiddenColumnsSet = useMemo(() => new Set(hiddenColumns), [hiddenColumns]);
@@ -1014,22 +1014,11 @@ export const RegistrosView: React.FC<RegistrosViewProps> = ({
   // Alternar coluna individual
   const handleToggleColumn = useCallback(
     (colKey: string) => {
-      setHiddenColumns((prev) => {
-        const updated = prev.includes(colKey)
-          ? prev.filter((k) => k !== colKey)
-          : [...prev, colKey];
-        try {
-          localStorage.setItem(
-            `vtal_registros_hidden_cols_${userIdentifier}`,
-            JSON.stringify(updated)
-          );
-        } catch {
-          // ignore
-        }
-        return updated;
-      });
+      setHiddenColumnsVtal((prev) =>
+        prev.includes(colKey) ? prev.filter((k) => k !== colKey) : [...prev, colKey]
+      );
     },
-    [userIdentifier]
+    [setHiddenColumnsVtal]
   );
 
   const baseColsSet = useMemo(() => new Set<string>(baseMatrizColumns), [baseMatrizColumns]);
@@ -1037,53 +1026,31 @@ export const RegistrosView: React.FC<RegistrosViewProps> = ({
 
   // Alternar grupo Base: Leitura
   const handleToggleBaseGroup = useCallback(() => {
-    setHiddenColumns((prev) => {
+    setHiddenColumnsVtal((prev) => {
       const allBaseHidden = baseMatrizColumns.every((c) => prev.includes(c));
-      let updated: string[];
       if (allBaseHidden) {
         // Mostrar todas da base
-        updated = prev.filter((c) => !baseColsSet.has(c));
-      } else {
-        // Ocultar todas da base
-        const nonBase = prev.filter((c) => !baseColsSet.has(c));
-        updated = [...nonBase, ...baseMatrizColumns];
+        return prev.filter((c) => !baseColsSet.has(c));
       }
-      try {
-        localStorage.setItem(
-          `vtal_registros_hidden_cols_${userIdentifier}`,
-          JSON.stringify(updated)
-        );
-      } catch {
-        // ignore
-      }
-      return updated;
+      // Ocultar todas da base
+      const nonBase = prev.filter((c) => !baseColsSet.has(c));
+      return [...nonBase, ...baseMatrizColumns];
     });
-  }, [baseMatrizColumns, baseColsSet, userIdentifier]);
+  }, [baseMatrizColumns, baseColsSet, setHiddenColumnsVtal]);
 
   // Alternar grupo Equipe: Edição
   const handleToggleEquipeGroup = useCallback(() => {
-    setHiddenColumns((prev) => {
+    setHiddenColumnsVtal((prev) => {
       const allEquipeHidden = equipeEditableColumns.every((c) => prev.includes(c));
-      let updated: string[];
       if (allEquipeHidden) {
         // Mostrar todas de equipe
-        updated = prev.filter((c) => !equipeColsSet.has(c));
-      } else {
-        // Ocultar todas de equipe
-        const nonEquipe = prev.filter((c) => !equipeColsSet.has(c));
-        updated = [...nonEquipe, ...equipeEditableColumns];
+        return prev.filter((c) => !equipeColsSet.has(c));
       }
-      try {
-        localStorage.setItem(
-          `vtal_registros_hidden_cols_${userIdentifier}`,
-          JSON.stringify(updated)
-        );
-      } catch {
-        // ignore
-      }
-      return updated;
+      // Ocultar todas de equipe
+      const nonEquipe = prev.filter((c) => !equipeColsSet.has(c));
+      return [...nonEquipe, ...equipeEditableColumns];
     });
-  }, [equipeEditableColumns, equipeColsSet, userIdentifier]);
+  }, [equipeEditableColumns, equipeColsSet, setHiddenColumnsVtal]);
 
   // Atalho: Mostrar todas
   const handleShowAllColumns = useCallback(() => {
@@ -1470,8 +1437,8 @@ export const RegistrosView: React.FC<RegistrosViewProps> = ({
                     setSearchDC(e.target.value);
                     setCurrentPage(1);
                   }}
-                  placeholder="DC, Simulação, Descrição..."
-                  title="Buscar por DC, DC Simulação ou Descrição da Obra"
+                  placeholder="DC, Simulação, Pedido, Descrição..."
+                  title="Buscar por DC, DC Simulação, Pedido ou Descrição da Obra"
                   className="block w-full pl-6 pr-5 py-1 bg-slate-50/70 border border-slate-300 rounded-md text-[11px] text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-1 focus:ring-[#002855] transition-all shadow-2xs h-[28px]"
                 />
                 {searchDC && (
@@ -1912,6 +1879,12 @@ export const RegistrosView: React.FC<RegistrosViewProps> = ({
           }}
           className="overflow-y-auto overflow-x-auto relative custom-scrollbar transition-all duration-200"
         >
+          {!preferencesLoaded ? (
+            <div className="py-16 flex items-center justify-center space-x-2 text-xs text-slate-500">
+              <RefreshCw className="w-4 h-4 animate-spin text-[#002855]" />
+              <span>Carregando preferências de colunas...</span>
+            </div>
+          ) : (
           <table className="w-full text-left text-xs border-separate border-spacing-0">
             {/* Table Header original com sticky nativo e fundo sólido */}
             <thead className="sticky top-0 z-30 select-none bg-[#001e40]">
@@ -2294,6 +2267,7 @@ export const RegistrosView: React.FC<RegistrosViewProps> = ({
               )}
             </tbody>
           </table>
+          )}
         </div>
 
         {/* Table Bottom Pagination Bar */}

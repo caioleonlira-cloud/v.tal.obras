@@ -101,6 +101,22 @@ service cloud.firestore {
       allow read, write: if isSignedIn();
     }
 
+    function isValidUserPreferences(data) {
+      return data.keys().hasOnly(['hiddenColumnsVtal', 'hiddenColumnsVivo', 'email', 'updatedAt']) &&
+        (!('hiddenColumnsVtal' in data) || (data.hiddenColumnsVtal is list && data.hiddenColumnsVtal.size() <= 200)) &&
+        (!('hiddenColumnsVivo' in data) || (data.hiddenColumnsVivo is list && data.hiddenColumnsVivo.size() <= 200)) &&
+        (!('email' in data) || (data.email is string && data.email.size() <= 200)) &&
+        (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
+    }
+
+    // 10. Preferências individuais do usuário (colunas ocultas V.TAL e VIVO)
+    match /user_preferences/{uid} {
+      allow get: if isCurrentUser(uid);
+      allow list: if false;
+      allow create, update: if isCurrentUser(uid) && isValidUserPreferences(request.resource.data);
+      allow delete: if false;
+    }
+
     // Bloqueio global por padrão para qualquer outra coleção não declarada
     match /{document=**} {
       allow read, write: if false;

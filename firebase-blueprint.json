@@ -159,6 +159,16 @@
         "totalRegistros": { "type": "number" },
         "tipo": { "type": "string" }
       }
+    },
+    "user_preferences": {
+      "title": "Preferências Individuais do Usuário",
+      "description": "Armazena de forma permanente as colunas ocultas de cada usuário (por UID), separadas para V.TAL e VIVO.",
+      "properties": {
+        "hiddenColumnsVtal": { "type": "array", "items": { "type": "string" } },
+        "hiddenColumnsVivo": { "type": "array", "items": { "type": "string" } },
+        "email": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      }
     }
   }
 }
